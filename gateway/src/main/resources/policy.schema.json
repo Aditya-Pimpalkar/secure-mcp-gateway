@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/secure-mcp-gateway/policy.schema.json",
+  "title": "Secure MCP Gateway agent policy",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["agent", "tools"],
+  "properties": {
+    "agent": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "tools": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/tool" }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "domains": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(\\*\\.)?[A-Za-z0-9.-]+$" }
+        }
+      }
+    },
+    "rate_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["calls_per_minute"],
+      "properties": {
+        "calls_per_minute": { "type": "integer", "minimum": 1, "maximum": 100000 }
+      }
+    },
+    "taint": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tier": { "enum": ["T1", "T2", "T3"] },
+        "untrusted_servers": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "approval": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 }
+      }
+    }
+  },
+  "$defs": {
+    "tool": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[A-Za-z0-9_-]+\\.[A-Za-z0-9_.-]+$" },
+        "allow": { "type": "boolean" },
+        "sensitive": { "type": "boolean" },
+        "allow_other_args": { "type": "boolean" },
+        "require_approval": { "type": "boolean" },
+        "on_taint": { "enum": ["block", "require_approval", "flag"] },
+        "args": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/arg" }
+        }
+      }
+    },
+    "arg": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": { "enum": ["string", "url", "host", "number", "integer", "boolean", "path"] },
+        "allowlist": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "pattern": { "type": "string" },
+        "max_length": { "type": "integer", "minimum": 0 },
+        "prefix": { "type": "string" },
+        "required": { "type": "boolean" },
+        "min": { "type": "number" },
+        "max": { "type": "number" }
+      }
+    }
+  }
+}

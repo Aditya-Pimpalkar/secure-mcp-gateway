@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Secure MCP Gateway</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="layout">
+    <nav class="sidebar" aria-label="Primary">
+      <div class="brand">
+        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <span>MCP Gateway</span>
+      </div>
+      <ul>
+        <li><a href="#/live" data-nav="live">Live decisions</a></li>
+        <li><a href="#/sessions" data-nav="sessions">Sessions</a></li>
+        <li><a href="#/approvals" data-nav="approvals">Approvals <span class="count" id="approval-count" hidden></span></a></li>
+        <li><a href="#/eval" data-nav="eval">Evaluation</a></li>
+        <li><a href="#/agents" data-nav="agents">Agents and policies</a></li>
+      </ul>
+      <p class="sidebar-note">Read-only. Policies change through Git pull requests.</p>
+    </nav>
+    <main id="main" tabindex="-1">
+      <div id="view"></div>
+    </main>
+  </div>
+  <div id="announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+</body>
+</html>

@@ -1,0 +1,39 @@
+# Secure MCP Gateway configuration. ${VAR:-default} is replaced from the environment.
+listen:
+  host: ${GATEWAY_HOST:-0.0.0.0}
+  port: ${GATEWAY_PORT:-8080}
+  admin_host: ${GATEWAY_ADMIN_HOST:-127.0.0.1}
+  admin_port: ${GATEWAY_ADMIN_PORT:-8081}
+
+auth:
+  # Local dev issuer (see scripts/dev-token.sh). For Keycloak or Entra ID set jwks_url instead of jwks_file.
+  issuer: ${GATEWAY_ISSUER:-http://localhost/dev-issuer}
+  audience: ${GATEWAY_AUDIENCE:-secure-mcp-gateway}
+  jwks_file: ${GATEWAY_JWKS_FILE:-dev-keys/jwks.json}
+  agent_claims: [azp, client_id, appid]
+
+policies_dir: ${GATEWAY_POLICIES_DIR:-../policies}
+
+servers:
+  - name: fetch
+    url: ${FETCH_URL:-http://127.0.0.1:9101/mcp}
+    trust: untrusted        # web content can carry injected instructions
+  - name: filesystem
+    url: ${FILESYSTEM_URL:-http://127.0.0.1:9102/mcp}
+    trust: trusted
+  - name: github
+    url: ${GITHUB_URL:-http://127.0.0.1:9103/mcp}
+    trust: trusted
+
+audit:
+  file: ${GATEWAY_AUDIT_FILE:-../data/audit.jsonl}
+  head_file: ${GATEWAY_AUDIT_HEAD_FILE:-../data/audit.head}
+  hmac_key_env: GATEWAY_AUDIT_HMAC_KEY
+
+pins_file: ${GATEWAY_PINS_FILE:-../data/pins.json}
+
+taint:
+  session_ttl_minutes: 60
+
+admin:
+  token_env: GATEWAY_ADMIN_TOKEN

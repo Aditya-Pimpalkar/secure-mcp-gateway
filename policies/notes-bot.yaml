@@ -1,0 +1,11 @@
+# Notes summarizer: read-only access to team notes, nothing else.
+agent: notes-bot
+tools:
+  - name: filesystem.read_file
+    args:
+      path: { prefix: /workspace/notes/, required: true }
+  - name: filesystem.list_directory
+    args:
+      path: { prefix: /workspace/notes, required: true }
+rate_limit:
+  calls_per_minute: 30

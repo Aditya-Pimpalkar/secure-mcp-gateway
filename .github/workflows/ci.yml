@@ -1,0 +1,74 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gateway:
+    name: Gateway tests and coverage
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Test (JUnit 5, jqwik, coverage gate on policy and taint)
+        run: mvn -B -f gateway/pom.xml verify
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage
+          path: gateway/target/site/jacoco/
+
+  evaluation:
+    name: End-to-end evaluation (held-out split)
+    runs-on: ubuntu-latest
+    needs: gateway
+    env:
+      GATEWAY_AUDIT_HMAC_KEY: ci-only-key-not-secret-0123456789abcdef
+      GATEWAY_ADMIN_TOKEN: ci-only-admin-token-0123456789
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r servers/requirements.txt -r eval/requirements.txt
+      - run: mvn -B -q -f gateway/pom.xml -DskipTests package
+      - name: Check frozen dataset hashes
+        run: cd eval && python -m gateway_eval.run --check-manifest
+      - name: Start demo servers and gateway
+        run: |
+          mkdir -p data
+          java -cp gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens init config/dev-keys
+          for s in fetch:9101 filesystem:9102 github:9103; do
+            python servers/demo_servers.py "${s%%:*}" --port "${s##*:}" > "data/${s%%:*}.log" 2>&1 &
+          done
+          java -jar gateway/target/gateway.jar config/gateway.yaml > data/gateway.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
+      - name: Run evaluation
+        run: |
+          cd eval
+          python -m gateway_eval.run --split heldout --out results \
+            --token-cmd "java -cp ../gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens mint ../config/dev-keys"
+          cat results/report-heldout.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Verify audit hash chain
+        run: java -cp gateway/target/gateway.jar dev.mcpgateway.tools.AuditVerify data/audit.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: eval-report
+          path: |
+            eval/results/
+            data/*.log

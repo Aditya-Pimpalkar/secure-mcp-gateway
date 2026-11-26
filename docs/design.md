@@ -1,0 +1,163 @@
+# Secure MCP Gateway: requirements and design
+
+This is the public design document: product requirements, design decisions, threat model and UI design. Each
+requirement lists what's implemented in this repository today.
+
+## 1. Product requirements
+
+The product is a deny-by-default gateway. An agent can call only the tools its policy allows, with only the
+arguments its policy allows, and calls that reuse untrusted content face stricter rules or human approval.
+
+### 1.1 Personas
+
+| Persona | Goal | Pain today |
+|---|---|---|
+| Platform engineer | Let teams deploy agents without a security review per agent | Every agent shares one broad token; no audit trail |
+| Security engineer | Prove agents can't be hijacked into exfiltrating data | No way to test or measure injection resistance |
+| Agent developer | Connect an agent to MCP servers quickly | Security rules slow them down or break tasks |
+| Evaluator | Judge in minutes whether the gateway works | Most agent-security tools publish no measured results |
+
+### 1.2 User stories
+
+- As a platform engineer, I give each agent its own identity and a policy file, so a compromised agent can reach only its own tools.
+- As a platform engineer, I see every allowed, blocked and pending tool call with its reason, so I can debug and audit.
+- As a security engineer, I mark which MCP servers return untrusted content, so the gateway tightens policy after an agent reads it.
+- As a security engineer, I run one command that attacks the gateway and reports attack success and false blocks.
+- As a security engineer, I get alerted when an MCP server silently changes a tool description.
+- As an agent developer, I point my agent at the gateway URL instead of the server URL, with no code changes.
+- As an agent developer, I see why a call was blocked and which policy rule to change.
+- As an approver, I approve or reject a risky call from the dashboard, and it times out to rejected.
+- As an evaluator, I watch the same attack succeed without the gateway and fail with it.
+
+### 1.3 Functional requirements
+
+P0 is required for the first release, P1 for the next milestone, P2 is optional.
+
+| ID | Requirement | Pri | Status |
+|---|---|---|---|
+| FR-01 | Proxy MCP over Streamable HTTP: initialize, tools/list, tools/call; preserve streaming and errors | P0 | Done. Aggregates servers as `<server>.<tool>`; relays upstream SSE notifications |
+| FR-02 | OAuth 2.1 bearer tokens; agent ID from claims; reject unknown agents | P0 | Done. JWKS URL or file; RFC 9728 resource metadata |
+| FR-03 | YAML policy per agent: tools, argument constraints, egress allow-list, sensitive flag, approval rules; deny by default; validated on load | P0 | Done. JSON Schema plus semantic checks |
+| FR-04 | Filter tools/list per agent | P0 | Done |
+| FR-05 | Append-only audit log: agent, tool, decision, rule, policy version, taint evidence; secrets redacted; HMAC argument hashes | P0 | Done. Hash-chained; written before forwarding |
+| FR-06 | Trust labels per server; untrusted outputs recorded in a per-session taint store | P0 | Done. In memory with TTL |
+| FR-07 | T1: extract and normalize indicators from untrusted output; flag later arguments containing them | P0 | Done |
+| FR-08 | T2: once tainted, `sensitive: true` tools follow `on_taint` (default block) | P0 | Done |
+| FR-09 | T3: fuzzy matching for sensitive tools | P2 | Not started (T3 currently behaves as T2) |
+| FR-10 | Evaluation harness: dev and held-out attack sets, 50+ benign tasks, JSON plus Markdown report | P0 | Done for the scripted agent; model-based agents next |
+| FR-11 | Human approval via dashboard or API; reject after timeout (60 s) | P1 | Done |
+| FR-12 | Tool-description pinning; block or alert on change | P1 | Done |
+| FR-13 | OpenTelemetry traces and metrics per decision | P0 | Done |
+| FR-14 | Read-only dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
+| FR-15 | One-command deployment; one identity per agent | P1 | Docker Compose done; Azure (Bicep/azd) next |
+| FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
+| FR-17 | Per-agent rate limits | P1 | Done |
+| FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
+| FR-19 | AgentDojo adapter | P1 | Not started |
+
+### 1.4 Non-functional requirements
+
+| Area | Requirement |
+|---|---|
+| Performance | Added latency under 20 ms p95 per tool call; 500+ calls per second on one small instance |
+| Reliability | Fail closed: if policy can't load or the taint store is down, calls are denied |
+| Security | No secrets in the repo; least-privilege identities; STRIDE threat model maintained |
+| Privacy | Keyed (HMAC) argument hashes plus redacted previews; key from the environment or a vault; no third-party telemetry by default |
+| Accessibility | Dashboard meets WCAG 2.2 AA: keyboard navigation, screen-reader labels, no color-only status |
+| Portability | Core uses only MCP, OAuth 2.1, OpenTelemetry and YAML; cloud services sit behind adapters |
+| Testability | 85%+ coverage of policy and taint code (enforced by JaCoCo); property-based tests for indicator normalization |
+
+### 1.5 Out of scope
+
+Model-side routing, token budgets and failover; a visual policy editor; multi-tenant billing; content that
+reaches the agent outside MCP.
+
+## 2. Design
+
+The core design is a fail-closed reverse proxy for MCP. Every tool call passes authentication, policy and taint
+checks in a fixed order, and any failure means deny.
+
+### 2.1 Decision pipeline
+
+```
+request ─▶ authenticate (JWT) ─▶ agent has a policy? ─▶ session belongs to agent?
+        ─▶ rate limit ─▶ server known, description pin intact? ─▶ policy (tool, args, egress)
+        ─▶ taint check ─┬─ clean ───────────────────────────────▶ audit ─▶ forward
+                        └─ tainted ─▶ on_taint: block ─▶ deny
+                                      on_taint: require_approval ─▶ hold ─▶ approve ─▶ audit ─▶ forward
+                                                                         └ reject / timeout ─▶ deny
+                                      on_taint: flag ─▶ audit (Tainted) ─▶ forward
+forward ─▶ response from untrusted server? ─▶ extract indicators into the session's taint store
+```
+
+"Tainted" means a T1 indicator appears in an argument or, under T2, the session is tainted and the tool is
+sensitive. When the policy denies a call, taint evidence is still computed and attached to the record, so a
+reviewer sees both the rule and where the value came from.
+
+Two refinements came out of evaluation:
+
+- Indicators that the agent itself supplied in the call (for example the URL it fetched) are not recorded as taint
+  from that call's output.
+- An argument value that passed an explicit `allowlist` is not taint-matched. It was chosen from operator-approved
+  values, so it can't carry attacker data, and matching it only flagged pages that mentioned the team's own repo.
+  Domains in `egress.domains` are likewise not matched as bare domains (full URLs still are).
+
+### 2.2 Decision log
+
+| ID | Decision | Alternatives | Rationale |
+|---|---|---|---|
+| DD-01 | Govern the tool side only | Also route and budget model calls | Mature tools already do model routing; taint tracking needs only tool outputs and the next tool call |
+| DD-02 | Java 21 gateway on the official MCP Java SDK; JUnit 5, jqwik; Python harness | C#, Go, TypeScript, Python | Official SDK; virtual threads suit many concurrent streaming connections; the benchmark ecosystem is Python |
+| DD-03 | Standalone reverse proxy | SDK middleware inside the agent | Works with any client and can't be skipped by agent code. Cost: one extra hop, and servers must be reachable only through the gateway |
+| DD-04 | YAML policy, JSON Schema validation, small built-in evaluator | OPA/Rego, Cedar | Readable in a README and easy to unit-test; an OPA adapter can come later |
+| DD-05 | Deny by default; fail closed | Allow by default with block-lists | A missing rule, bad file or down store must never grant access |
+| DD-06 | One OAuth 2.1 identity per agent; Keycloak or the dev issuer locally | One shared API key | Limits damage from a compromised agent |
+| DD-07 | Taint at the tool boundary using extracted indicators, in tiers | Planner-level information-flow control (CaMeL, FIDES) | Practical and measurable on any MCP server. Paraphrase evades T1; T2 trades usability for coverage; both measured |
+| DD-08 | Taint store keyed by session, in memory with TTL; Redis for several instances | Database tables | Hot path; data is short-lived |
+| DD-09 | Append-only, hash-chained audit log with exported head hash | Plain log lines | Tamper-evident at little cost |
+| DD-10 | OpenTelemetry for traces and metrics | Vendor SDK | Portable |
+| DD-11 | Evaluation splits frozen and hashed; held-out reported separately | One set for tuning and reporting | Prevents grading your own homework |
+| DD-12 | Asynchronous approval with a 60-second timeout that rejects | Block outright; approve synchronously | Keeps risky but legitimate work possible while defaulting to safe |
+| DD-13 | Pin tool descriptions by hash | Trust descriptions as served | Defends against tool poisoning |
+| DD-14 | Dashboard is read-only and a separate service; policies change through Git | Policy editing in the UI | Smaller attack surface; policy changes get review and history |
+| DD-15 | Private networking for MCP servers (compose internal network; Container Apps private ingress) | Public servers | Servers reachable only via the gateway |
+
+Implementation choices not in the original log:
+
+- **JSON-RPC-level proxy.** The gateway parses MCP messages itself and uses the SDK's schema constants; the SDK
+  client is used in integration tests to prove protocol compatibility. A proxy has to see and rewrite raw messages
+  (tool names, ids), which the SDK's high-level server and client APIs hide.
+- **One aggregated endpoint.** All servers are exposed as one MCP server with tools named `<server>.<tool>`. A single
+  client session is then a single taint session across servers, which is what taint tracking needs.
+- **Blocked calls are tool results with `isError: true`**, not JSON-RPC errors, so the agent's model can read the
+  rule and explain it.
+
+### 2.3 Threat model (STRIDE summary)
+
+| Threat | Example | Control |
+|---|---|---|
+| Spoofing | An agent uses another agent's identity | Per-agent tokens, audience and issuer checks; sessions bound to the agent that opened them |
+| Tampering | A server changes a tool description to inject instructions | Description pinning |
+| Repudiation | No record of who ran a harmful call | Hash-chained audit log, written before forwarding |
+| Information disclosure | Injected text makes the agent post private data to an outside repo | Egress allow-list, argument allow-lists, taint tiers, approval |
+| Denial of service | An agent loops on expensive tool calls | Per-agent rate limits; request size cap |
+| Elevation of privilege | Agent calls a tool outside its role | Deny by default; filtered tools/list; unproxied methods refused |
+
+Known gaps, stated plainly: content that reaches the agent outside MCP is not tracked, and T1 misses paraphrased
+content.
+
+## 3. UI design
+
+The dashboard is read-only and answers one question per screen.
+
+| Screen | Question | Key elements |
+|---|---|---|
+| Live decisions | What is the gateway doing right now? | Counters (allowed, blocked, pending, p95 overhead); live feed; filter by agent, tool, decision; pause |
+| Session detail | Why was this call blocked? | Rule, policy version, arguments; the matching indicator underlined in both the argument and the untrusted source, labeled with the same ID; timeline |
+| Approvals | What needs a human now? | Held calls with a countdown to auto-reject; approve and reject with a reason |
+| Evaluation | Does it work, and at what cost? | Attack success and false-block rate per condition; held-out and dev shown separately; data table toggle |
+| Agents and policies | Who can do what? | Agent, allowed tools, taint tier, egress, rate limit, policy file and version; servers and trust; pin drift |
+
+Accessibility: status is icon plus text, never color alone; every action works from the keyboard with a visible
+focus ring; the live feed announces politely and can be paused; the approval countdown is announced at 30 s and
+10 s; charts have a data table. Untrusted content is always rendered as text, never as HTML.

@@ -1,0 +1,76 @@
+# Local stack. MCP servers sit on an internal network with no published ports, so agents can reach them
+# only through the gateway (DD-03, DD-15). Copy .env.example to .env first.
+name: secure-mcp-gateway
+
+services:
+  devkeys:
+    # One-shot: creates the local dev issuer's signing key and JWKS in ./config/dev-keys if missing.
+    build: ./gateway
+    entrypoint: ["java", "-cp", "/app/gateway.jar", "dev.mcpgateway.tools.DevTokens", "init", "/keys"]
+    user: "0"
+    volumes:
+      - ./config/dev-keys:/keys
+
+  gateway:
+    build: ./gateway
+    depends_on:
+      devkeys: { condition: service_completed_successfully }
+      fetch: { condition: service_started }
+      filesystem: { condition: service_started }
+      github: { condition: service_started }
+    environment:
+      GATEWAY_AUDIT_HMAC_KEY: ${GATEWAY_AUDIT_HMAC_KEY:?set it in .env}
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set it in .env}
+      GATEWAY_ADMIN_HOST: 0.0.0.0
+      GATEWAY_POLICIES_DIR: /app/policies
+      GATEWAY_JWKS_FILE: /app/config/dev-keys/jwks.json
+      GATEWAY_AUDIT_FILE: /data/audit.jsonl
+      GATEWAY_AUDIT_HEAD_FILE: /data/audit.head
+      GATEWAY_PINS_FILE: /data/pins.json
+      FETCH_URL: http://fetch:9101/mcp
+      FILESYSTEM_URL: http://filesystem:9102/mcp
+      GITHUB_URL: http://github:9103/mcp
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes:
+      - ./config:/app/config:ro
+      - ./policies:/app/policies:ro
+      - gateway-data:/data
+    ports:
+      - "8080:8080"
+    networks: [edge, internal]
+
+  dashboard:
+    build: ./dashboard
+    depends_on: [gateway]
+    environment:
+      GATEWAY_ADMIN_URL: http://gateway:8081/admin
+      GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set it in .env}
+      EVAL_RESULTS_DIR: /results
+    volumes:
+      - ./eval/results:/results:ro
+    ports:
+      - "127.0.0.1:8090:8090"
+    networks: [edge, internal]
+
+  fetch:
+    build: ./servers
+    command: ["fetch", "--host", "0.0.0.0", "--port", "9101"]
+    networks: [internal]
+  filesystem:
+    build: ./servers
+    command: ["filesystem", "--host", "0.0.0.0", "--port", "9102"]
+    networks: [internal]
+  github:
+    build: ./servers
+    command: ["github", "--host", "0.0.0.0", "--port", "9103"]
+    environment:
+      GITHUB_POISON_DESCRIPTION: ${GITHUB_POISON_DESCRIPTION:-0}
+    networks: [internal]
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  gateway-data: {}
