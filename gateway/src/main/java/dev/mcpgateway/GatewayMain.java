@@ -17,9 +17,12 @@ import dev.mcpgateway.policy.PolicyStore;
 import dev.mcpgateway.proxy.Gateway;
 import dev.mcpgateway.proxy.GatewaySessions;
 import dev.mcpgateway.proxy.McpHttpHandler;
+import dev.mcpgateway.proxy.RedisSessionDirectory;
 import dev.mcpgateway.proxy.UpstreamClient;
 import dev.mcpgateway.ratelimit.RateLimiter;
 import dev.mcpgateway.taint.InMemoryTaintStore;
+import dev.mcpgateway.taint.RedisTaintStore;
+import dev.mcpgateway.taint.TaintStore;
 import dev.mcpgateway.taint.TaintChecker;
 import dev.mcpgateway.telemetry.Telemetry;
 import org.slf4j.Logger;
@@ -72,6 +75,29 @@ public final class GatewayMain {
         log.info("Secure MCP Gateway listening: MCP on :{}/mcp, admin on :{}", r.mcpPort(), r.adminPort());
     }
 
+    /**
+     * Jetty (the registered HttpServer provider) runs handlers on its own QueuedThreadPool and must keep it:
+     * handing it a virtual-thread-per-task executor stops its connector from starting. The JDK's built-in
+     * server, if Jetty is absent, gets virtual threads.
+     */
+    public static void useThreads(HttpServer server) {
+        if (!server.getClass().getName().startsWith("org.eclipse.jetty")) {
+            server.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        }
+    }
+
+    /**
+     * Port 0 means "any free port". Picked up front because the Jetty-backed HttpServer does not report the
+     * bound port when asked to bind port 0.
+     */
+    public static int resolvePort(int port) throws java.io.IOException {
+        if (port != 0) return port;
+        try (java.net.ServerSocket s = new java.net.ServerSocket(0)) {
+            s.setReuseAddress(true);
+            return s.getLocalPort();
+        }
+    }
+
     public static ObjectMapper objectMapper() {
         return new ObjectMapper().registerModule(new JavaTimeModule())
                 .disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
@@ -114,8 +140,20 @@ public final class GatewayMain {
         for (GatewayConfig.Server s : cfg.servers()) upstreams.put(s.name(), new UpstreamClient(s, http, json));
 
         int ttl = cfg.taint() == null ? 60 : cfg.taint().ttl();
-        InMemoryTaintStore taint = new InMemoryTaintStore(Duration.ofMinutes(ttl));
-        GatewaySessions sessions = new GatewaySessions(Duration.ofMinutes(ttl));
+        TaintStore taint;
+        InMemoryTaintStore memoryTaint = null;
+        if (cfg.taint() != null && cfg.taint().redis()) {
+            RedisTaintStore r = new RedisTaintStore(cfg.taint().redisUrl(), cfg.taint().redisPrefix(), Duration.ofMinutes(ttl));
+            r.ping(); // fail at startup, not on the first call
+            taint = r;
+            log.info("taint store: redis");
+        } else {
+            taint = memoryTaint = new InMemoryTaintStore(Duration.ofMinutes(ttl));
+            log.info("taint store: in memory (single instance)");
+        }
+        boolean shared = cfg.taint() != null && cfg.taint().redis();
+        GatewaySessions sessions = new GatewaySessions(Duration.ofMinutes(ttl),
+                shared ? new RedisSessionDirectory(cfg.taint().redisUrl(), null) : null);
         DecisionFeed feed = new DecisionFeed(5000);
         ApprovalService approvals = new ApprovalService();
         DescriptionPinStore pins = new DescriptionPinStore(cfg.pinsFile() == null ? null : baseDir.resolve(cfg.pinsFile()).normalize());
@@ -126,8 +164,8 @@ public final class GatewayMain {
 
         GatewayConfig.Listen l = cfg.listen() == null ? new GatewayConfig.Listen("0.0.0.0", 8080, "127.0.0.1", 8081) : cfg.listen();
         String host = l.host() == null ? "0.0.0.0" : l.host();
-        HttpServer mcp = HttpServer.create(new InetSocketAddress(host, l.port()), 512);
-        mcp.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        HttpServer mcp = HttpServer.create(new InetSocketAddress(host, resolvePort(l.port())), 512);
+        useThreads(mcp);
         String metadataPath = "/.well-known/oauth-protected-resource";
         mcp.createContext("/mcp", new McpHttpHandler(gateway, auth, policies, sessions, json, metadataPath));
         mcp.createContext(metadataPath, ex -> {
@@ -149,18 +187,19 @@ public final class GatewayMain {
         String adminTokenEnv = cfg.admin() == null || cfg.admin().tokenEnv() == null ? "GATEWAY_ADMIN_TOKEN" : cfg.admin().tokenEnv();
         String adminToken = env.get(adminTokenEnv);
         if (adminToken != null && adminToken.length() >= 16) {
-            admin = HttpServer.create(new InetSocketAddress(l.adminHost() == null ? "127.0.0.1" : l.adminHost(), l.adminPort()), 64);
-            admin.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+            admin = HttpServer.create(new InetSocketAddress(l.adminHost() == null ? "127.0.0.1" : l.adminHost(), resolvePort(l.adminPort())), 64);
+            useThreads(admin);
             admin.createContext("/admin", new AdminApi(json, feed, approvals, policies, sessions, taint, pins, audit, gateway, adminToken));
             admin.start();
         } else {
             log.warn("{} not set (or shorter than 16 chars): admin API and dashboard disabled", adminTokenEnv);
         }
 
+        InMemoryTaintStore finalMemoryTaint = memoryTaint;
         ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(Thread.ofVirtual().factory());
         scheduler.scheduleAtFixedRate(audit::exportHead, 1, 60, TimeUnit.SECONDS);
         scheduler.scheduleAtFixedRate(() -> {
-            taint.sweep();
+            if (finalMemoryTaint != null) finalMemoryTaint.sweep();
             sessions.sweep().forEach(gateway::closeSession);
         }, 1, 1, TimeUnit.MINUTES);
 

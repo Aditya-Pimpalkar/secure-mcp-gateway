@@ -197,7 +197,7 @@ async function viewSession(id, focusDecision) {
             ? `Session read untrusted output from ${e.sourceServer}.${e.sourceTool}`
             : [h("span", { class: "ind-id" }, e.indicatorId), " ", h("code", {}, e.value), ` (${e.type.toLowerCase()}) in `,
                h("code", {}, e.argument), ` came from ${e.sourceServer}.${e.sourceTool}`],
-          e.excerpt ? h("pre", { class: "excerpt mono", "aria-label": "Untrusted source excerpt" }, highlight(around(e.excerpt, e.value), values)) : null)))
+          e.excerpt ? h("pre", { class: "excerpt mono", tabindex: "0", role: "region", "aria-label": "Untrusted source excerpt" }, highlight(around(e.excerpt, e.value), values)) : null)))
       ] : null) : h("p", { class: "sub" }, "No blocked calls in this session.");
 
     $view.replaceChildren(

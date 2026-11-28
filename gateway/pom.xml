@@ -98,6 +98,19 @@
       <artifactId>opentelemetry-exporter-otlp</artifactId>
     </dependency>
 
+    <!-- Optional shared taint store for several gateway instances -->
+    <dependency>
+      <groupId>redis.clients</groupId>
+      <artifactId>jedis</artifactId>
+      <version>8.1.0</version>
+    </dependency>
+    <!-- Production HTTP server behind the JDK com.sun.net.httpserver API (registered as its SPI provider).
+         The JDK's built-in server has a single dispatcher thread and caps throughput well below target. -->
+    <dependency>
+      <groupId>org.eclipse.jetty</groupId>
+      <artifactId>jetty-http-spi</artifactId>
+      <version>12.1.15</version>
+    </dependency>
     <dependency>
       <groupId>org.slf4j</groupId>
       <artifactId>slf4j-simple</artifactId>

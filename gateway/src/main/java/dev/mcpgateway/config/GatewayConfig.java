@@ -48,8 +48,12 @@ public record GatewayConfig(
     public record Audit(@JsonProperty("file") String file, @JsonProperty("head_file") String headFile,
                         @JsonProperty("hmac_key_env") String hmacKeyEnv) {}
 
-    public record TaintCfg(@JsonProperty("session_ttl_minutes") Integer sessionTtlMinutes) {
+    public record TaintCfg(@JsonProperty("session_ttl_minutes") Integer sessionTtlMinutes,
+                           @JsonProperty("store") String store,
+                           @JsonProperty("redis_url") String redisUrl,
+                           @JsonProperty("redis_prefix") String redisPrefix) {
         public int ttl() { return sessionTtlMinutes == null ? 60 : sessionTtlMinutes; }
+        public boolean redis() { return "redis".equalsIgnoreCase(store); }
     }
 
     public record Admin(@JsonProperty("token_env") String tokenEnv) {}
@@ -84,12 +88,20 @@ public record GatewayConfig(
             }
             if (s.url() == null || s.url().isBlank()) throw new IllegalArgumentException("config: server " + s.name() + " needs a url");
         }
-        if (auth == null || auth.issuer() == null || auth.audience() == null) {
+        if (auth == null || auth.issuer() == null || auth.issuer().isBlank()
+                || auth.audience() == null || auth.audience().isBlank()) {
             throw new IllegalArgumentException("config: auth.issuer and auth.audience are required");
         }
         if ((auth.jwksUrl() == null || auth.jwksUrl().isBlank()) == (auth.jwksFile() == null || auth.jwksFile().isBlank())) {
             throw new IllegalArgumentException("config: set exactly one of auth.jwks_url or auth.jwks_file");
         }
         if (policiesDir == null) throw new IllegalArgumentException("config: policies_dir is required");
+        if (taint != null && taint.store() != null && !taint.store().isBlank()
+                && !taint.store().equalsIgnoreCase("memory") && !taint.redis()) {
+            throw new IllegalArgumentException("config: taint.store must be memory or redis");
+        }
+        if (taint != null && taint.redis() && (taint.redisUrl() == null || taint.redisUrl().isBlank())) {
+            throw new IllegalArgumentException("config: taint.redis_url is required when taint.store is redis");
+        }
     }
 }

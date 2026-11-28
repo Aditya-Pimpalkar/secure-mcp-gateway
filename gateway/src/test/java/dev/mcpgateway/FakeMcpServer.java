@@ -23,8 +23,8 @@ final class FakeMcpServer implements AutoCloseable {
     volatile String issueDescription = "Create an issue.";
 
     FakeMcpServer() throws IOException {
-        http = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        http.setExecutor(Executors.newVirtualThreadPerTaskExecutor());
+        http = HttpServer.create(new InetSocketAddress("127.0.0.1", GatewayMain.resolvePort(0)), 0);
+        GatewayMain.useThreads(http);
         http.createContext("/mcp", ex -> {
             try (ex) {
                 if (!ex.getRequestMethod().equals("POST")) {

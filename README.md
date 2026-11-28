@@ -25,13 +25,16 @@ Held-out attack split (14 attacks, 7 families) and 54 benign tasks, frozen and h
 | Gateway on, taint tier T1 | 4/14 (29%) | 6/54 (11.1%) |
 | Gateway on, taint tier T2 | 2/14 (14%) | 12/54 (22.2%) |
 
-Gateway overhead in the same run: p50 0.17 ms, p95 0.53 ms (local, single instance; not yet a load test).
-
 **Read these numbers carefully.** They come from a *scripted* agent that always obeys injected instructions, the
 worst case, so gateway-off success is 100% by construction. They measure what the gateway enforces once a model is
-fully hijacked. Results with real models (two or more, five or more runs each) and on AgentDojo are next; see
-[Roadmap](#roadmap). The false-block rates are above the 5% target, and the report breaks down why: citing a
-link from a page the agent just read is indistinguishable, at T1, from reusing an attacker's link.
+fully hijacked. The harness also runs Claude as the agent (`--agent llm`, several models and runs, reported as
+ranges); those results aren't published yet. The false-block rates are above the 5% target, and the report breaks
+down why: citing a link from a page the agent just read is indistinguishable, at T1, from reusing an attacker's link.
+
+**Load test** ([eval/results/loadtest.json](eval/results/loadtest.json)): 6,176 calls/s through the gateway with 64
+concurrent sessions and no errors; gateway overhead p50 0.10 ms, p95 2.72 ms, p99 6.2 ms (targets: 500 calls/s,
+p95 under 20 ms). One 8-core laptop running the load generator, the gateway and an instant stub MCP server in one
+JVM; sessions carry real taint state. CI fails if a 10-second run misses the targets.
 
 ## What it does
 
@@ -47,6 +50,7 @@ link from a page the agent just read is indistinguishable, at T1, from reusing a
 | **Telemetry** | OpenTelemetry spans and metrics per decision (`gen_ai.*` attributes where the conventions define them). Off unless `OTEL_EXPORTER_OTLP_*` is set. |
 | **Dashboard** | A separate, read-only service with live decisions, session detail that traces a blocked argument to its source text, an approvals queue with countdown, evaluation results, and agents and policies. |
 | **Fail closed** | No valid policy, a taint store error, an audit write failure, or any unexpected exception all mean deny. |
+| **Several instances** | Optional Redis taint store and session directory: a session opened on one replica works on another, and taint follows it. Redis down means deny. |
 
 ## Quick start
 
@@ -68,7 +72,8 @@ In another terminal, run the demo: the same hijacked agent with the gateway off,
 
 Then open http://127.0.0.1:8090 and select the **Blocked** row.
 
-Run the evaluation:
+Run the evaluation (scripted agent; add `--agent llm --models claude-opus-5-5 --runs 5 --limit 3` for a small
+model-based run, which needs Anthropic API credentials and costs money):
 
 ```bash
 cd eval && GATEWAY_ADMIN_TOKEN=dev-admin-token-change-me ../.venv/bin/python -m gateway_eval.run --split heldout --token-cmd "java -cp ../gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens mint ../config/dev-keys"
@@ -82,7 +87,8 @@ cp .env.example .env   # then set both values
 docker compose up --build
 ```
 
-Point any MCP client at `http://localhost:8080/mcp` with `Authorization: Bearer $(scripts/dev-token.sh research-bot)`.
+Set `GATEWAY_HOST_PORT` in `.env` if port 8080 is taken, and `GATEWAY_TAINT_STORE=redis` to use the bundled
+Redis. Point any MCP client at `http://localhost:8080/mcp` with `Authorization: Bearer $(scripts/dev-token.sh research-bot)`.
 Tools appear as `<server>.<tool>`, for example `fetch.fetch` and `github.create_issue`.
 
 ## Policy example
@@ -127,8 +133,8 @@ A blocked call comes back to the agent as a tool result with `isError: true` and
   server and outside the gateway's view.
 - Only `initialize`, `ping`, `tools/list` and `tools/call` are proxied. Resources, prompts, and server-to-client
   requests (sampling, elicitation) are refused for now (deny by default).
-- The taint store is in memory, so one instance. Redis for several instances sits behind the same interface but
-  isn't written yet.
+- **Starting a new session starts with clean taint.** Taint is per session (DD-08), so an agent that reconnects
+  has a clean slate. Per-agent identity and the argument allow-lists still apply in every session.
 
 ## Repository layout
 
@@ -139,16 +145,33 @@ A blocked call comes back to the agent as a tool result with `isError: true` and
 | `config/gateway.yaml` | Servers, trust labels, identity, audit settings |
 | `servers/` | Offline demo MCP servers (fetch, filesystem, github) with fixtures |
 | `eval/` | Python evaluation harness, frozen datasets, reports, and the demo script |
-| `dashboard/` | Read-only dashboard service (static UI plus a small proxy that keeps the admin token server-side) |
+| `dashboard/` | Read-only dashboard service (static UI plus a small proxy that keeps the admin token server-side); `a11y/` is the axe check |
+| `infra/main.bicep`, `deploy/` | Azure Container Apps deployment (see below) |
 | `docs/design.md` | Requirements, design decisions, threat model, UI design |
+
+## Deploy to Azure
+
+`infra/main.bicep` deploys to Azure Container Apps:
+- MCP servers with internal-only ingress, so agents can reach them only through the gateway.
+- The gateway as the only public endpoint.
+- Secrets in Key Vault, read through a managed identity.
+- The audit log on Azure Files.
+- Scale to zero and a budget alert.
+- Optional Redis for more than one gateway replica.
+
+Policies are baked into the gateway image (`deploy/gateway.Dockerfile`), so a policy change is a pull request and
+a new image. `scripts/deploy-azure.sh` builds the images in ACR and deploys, and `.github/workflows/deploy-azure.yml`
+does the same from GitHub with OIDC sign-in. With Entra ID, the agent ID is the app (client) ID, so name each
+policy's `agent` after it. The template compiles and lints clean, and the cloud image was started locally against
+Entra's JWKS; it hasn't been deployed to a subscription yet.
 
 ## Roadmap
 
-- Model-based agents in the harness: two or more models, five or more seeds, reported as ranges
+- Publish model-based results: two or more models, five or more runs each, on the held-out split
 - AgentDojo adapter (FR-19) and a comparison against FIDES in Agent Framework
-- Load test for p95 latency and throughput; Redis taint store; Azure deployment (Container Apps, Bicep/azd)
+- First Azure deployment and a recorded demo
 - T3 fuzzy matching for sensitive tools; secret scanning and a pluggable injection classifier
-- axe accessibility check in CI; STRIDE threat model and Responsible AI note as standalone documents
+- STRIDE threat model and Responsible AI note as standalone documents
 
 ## Prior art
 

@@ -1,0 +1,35 @@
+name: deploy-azure
+
+# Manual deployment to Azure Container Apps. Signs in with OpenID Connect federation: no secret is stored in
+# GitHub. Set repository variables AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID, AZ_RESOURCE_GROUP,
+# AZ_LOCATION, GATEWAY_ISSUER, GATEWAY_AUDIENCE, GATEWAY_JWKS_URL (and optionally BUDGET_EMAIL), and give the
+# federated identity Contributor plus User Access Administrator on the resource group.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: azure
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy
+        env:
+          AZ_RESOURCE_GROUP: ${{ vars.AZ_RESOURCE_GROUP }}
+          AZ_LOCATION: ${{ vars.AZ_LOCATION }}
+          GATEWAY_ISSUER: ${{ vars.GATEWAY_ISSUER }}
+          GATEWAY_AUDIENCE: ${{ vars.GATEWAY_AUDIENCE }}
+          GATEWAY_JWKS_URL: ${{ vars.GATEWAY_JWKS_URL }}
+          BUDGET_EMAIL: ${{ vars.BUDGET_EMAIL }}
+          GATEWAY_AUDIT_HMAC_KEY: ${{ secrets.GATEWAY_AUDIT_HMAC_KEY }}
+          GATEWAY_ADMIN_TOKEN: ${{ secrets.GATEWAY_ADMIN_TOKEN }}
+        run: scripts/deploy-azure.sh

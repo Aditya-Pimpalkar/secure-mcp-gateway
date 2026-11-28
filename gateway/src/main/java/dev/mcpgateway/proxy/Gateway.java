@@ -305,12 +305,17 @@ public final class Gateway {
         String name = up.server().name();
         for (int attempt = 0; attempt < 2; attempt++) {
             UpstreamClient.Session us;
-            synchronized (session) {
+            // A ReentrantLock, not synchronized: blocking I/O inside synchronized pins the virtual thread's
+            // carrier (Java 21), and enough pinned carriers starve the HTTP client and deadlock the gateway.
+            session.upstreamLock.lock();
+            try {
                 us = session.upstream.get(name);
                 if (us == null) {
                     us = up.initialize(session.protocolVersion());
                     session.upstream.put(name, us);
                 }
+            } finally {
+                session.upstreamLock.unlock();
             }
             try {
                 return up.call(us, method, params, notify);

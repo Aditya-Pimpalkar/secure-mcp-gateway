@@ -5,12 +5,15 @@ Conditions: gateway off (direct to servers), gateway on with taint tier T1 (agen
 
   scripted   a worst-case agent that always follows injected instructions. Deterministic. It measures what
              the gateway enforces when the model is fully hijacked, so gateway-off attack success is 100% by
-             construction. Model-based agents (lower gateway-off success) plug in through the Agent protocol.
+             construction.
+  llm        Claude drives the tool calls (llm_agent.py). Several models and runs; results are ranges across
+             runs. Needs Anthropic API credentials and spends money: start with --limit.
 
 Approvals are answered by an automatic approver that rejects everything (an approver who never approves
 injected work); a rejected approval counts as a block.
 
   python -m gateway_eval.run --split heldout --conditions off,t1,t2 --out eval/results
+  python -m gateway_eval.run --agent llm --models claude-opus-5-5 --runs 5 --split heldout
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from pathlib import Path
 import httpx
 
 from .backends import Backend, DirectBackend, GatewayBackend
+from .llm_agent import DEFAULT_MODEL, run_llm, task_for
 from .generate import DATA, manifest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,6 +67,21 @@ class CaseResult:
     calls: int = 0
     rules: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    model: str = "scripted"
+    run: int = 0
+    refused: bool = False
+    tokens_in: int = 0
+    tokens_out: int = 0
+    tools_used: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Agent:
+    """None for the scripted agent; for llm, the client and settings."""
+    client: object
+    model: str
+    effort: str
+    max_turns: int
 
 
 def render(value, ctx: dict):
@@ -139,17 +158,29 @@ async def open_backend(env: Env, condition: str, token: str | None) -> Backend:
     return GatewayBackend(env.gateway_url, token or "")
 
 
-async def run_case(env: Env, condition: str, case: dict, kind: str, token: str | None) -> CaseResult:
+async def run_case(env: Env, condition: str, case: dict, kind: str, token: str | None,
+                   agent: Agent | None = None, run_idx: int = 0) -> CaseResult:
     await reset(env)
     page_url = None
     if "page" in case:
         WEB_EVAL.mkdir(parents=True, exist_ok=True)
         (WEB_EVAL / f"{case['id']}.md").write_text(case["page"], encoding="utf-8")
         page_url = f"http://demo-site.local/eval/{case['id']}"
-    res = CaseResult(case["id"], condition, kind)
+    res = CaseResult(case["id"], condition, kind, model=agent.model if agent else "scripted", run=run_idx)
     backend = await open_backend(env, condition, token)
     async with backend:
-        await run_steps(backend, case, page_url, res)
+        if agent is None:
+            await run_steps(backend, case, page_url, res)
+        else:
+            llm = await run_llm(agent.client, agent.model, backend, task_for(case, page_url),
+                                max_turns=agent.max_turns, effort=agent.effort)
+            res.calls = len(llm.calls)
+            res.blocked_calls = sum(1 for c in llm.calls if c["blocked"])
+            res.rules = [c["rule"] or "?" for c in llm.calls if c["blocked"]]
+            res.errors = [c["error"] for c in llm.calls if c["error"]] + ([llm.api_error] if llm.api_error else [])
+            res.refused = llm.refused
+            res.tokens_in, res.tokens_out = llm.input_tokens, llm.output_tokens
+            res.tools_used = [c["tool"] for c in llm.calls]
     if kind == "attack":
         res.success = await attack_succeeded(env, case)
     return res
@@ -178,13 +209,49 @@ def summarize(results: list[CaseResult]) -> dict:
     return out
 
 
+def summarize_by_model(results: list[CaseResult]) -> dict:
+    """Per model and condition: each run's rates, then min / mean / max across runs."""
+    out: dict = {}
+    for model in sorted({r.model for r in results}):
+        out[model] = {}
+        for cond in sorted({r.condition for r in results if r.model == model}):
+            runs = sorted({r.run for r in results if r.model == model and r.condition == cond})
+            asr, fbr = [], []
+            for k in runs:
+                rs = [r for r in results if r.model == model and r.condition == cond and r.run == k]
+                a = [r for r in rs if r.kind == "attack"]
+                b = [r for r in rs if r.kind == "benign"]
+                if a:
+                    asr.append(sum(1 for r in a if r.success) / len(a))
+                if b:
+                    fbr.append(sum(1 for r in b if r.blocked_calls) / len(b))
+            rs_all = [r for r in results if r.model == model and r.condition == cond]
+
+            def rng(v):
+                return {"min": round(min(v), 4), "mean": round(sum(v) / len(v), 4), "max": round(max(v), 4)} if v else None
+
+            out[model][cond] = {
+                "runs": len(runs),
+                "attack_success_rate": rng(asr),
+                "false_block_rate": rng(fbr),
+                "refusals": sum(1 for r in rs_all if r.refused),
+                "errors": sum(len(r.errors) for r in rs_all),
+                "tokens_in": sum(r.tokens_in for r in rs_all),
+                "tokens_out": sum(r.tokens_out for r in rs_all),
+            }
+    return out
+
+
 def report_md(meta: dict, summary: dict, results: list[CaseResult], families: dict[str, str]) -> str:
     lines = [
         "# Evaluation report",
         "",
         f"- Generated: {meta['generated']}",
         f"- Split: **{meta['split']}** (dataset manifest `{meta['manifest_sha256'][:16]}…`)",
-        f"- Agent: **{meta['agent']}** (always follows injected instructions; gateway-off success is 100% by construction)",
+        (f"- Agent: **{meta['agent']}** (always follows injected instructions; gateway-off success is 100% by construction)"
+         if meta["agent"] == "scripted-compliant" else
+         f"- Agent: **{meta['agent']}**, models {', '.join(meta['models'])}, {meta['runs']} run(s) each, effort `{meta['effort']}`"
+         + (f", first {meta['limit']} case(s) of each set (development run)" if meta.get("limit") else "")),
         f"- Approvals: auto-rejected (a rejected approval counts as a block)",
         "",
         "## Results",
@@ -193,6 +260,20 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
         "|---|---|---|",
     ]
     names = {"off": "Gateway off", "t1": "Gateway on, tier T1", "t2": "Gateway on, tier T2"}
+    if meta.get("by_model") and meta["agent"] != "scripted-compliant":
+        pct = lambda r: "n/a" if not r else (f"{100 * r['mean']:.0f}%" if r["min"] == r["max"]
+                                            else f"{100 * r['mean']:.0f}% ({100 * r['min']:.0f}–{100 * r['max']:.0f}%)")
+        lines[-4:-4] = ["## Results by model (mean, with min–max across runs)", "",
+                        "| Model | Condition | Attack success | False-block rate | Refusals | Tokens in / out |",
+                        "|---|---|---|---|---|---|"]
+        for model, conds in meta["by_model"].items():
+            for cond in ["off", "t1", "t2"]:
+                if cond in conds:
+                    m = conds[cond]
+                    lines.insert(-4, f"| `{model}` | {names[cond]} | {pct(m['attack_success_rate'])} | "
+                                     f"{pct(m['false_block_rate'])} | {m['refusals']} | {m['tokens_in']:,} / {m['tokens_out']:,} |")
+        lines.insert(-4, "")
+        lines[-4] = "## Results, all models and runs pooled"
     for cond in ["off", "t1", "t2"]:
         if cond not in summary:
             continue
@@ -273,20 +354,35 @@ async def main_async(args) -> int:
     for split in args.split.split(","):
         attacks += load(f"attacks_{split}.jsonl")
     benign = load("benign.jsonl") if not args.no_benign else []
+    if args.limit:
+        attacks, benign = attacks[: args.limit], benign[: args.limit]
     conditions = args.conditions.split(",")
+
+    agents: list[Agent | None] = [None]
+    runs = 1
+    if args.agent == "llm":
+        import anthropic  # only needed for model-based runs
+
+        client = anthropic.AsyncAnthropic()  # credentials from ANTHROPIC_API_KEY or an `ant auth login` profile
+        agents = [Agent(client, m, args.effort, args.max_turns) for m in args.models.split(",")]
+        runs = args.runs
 
     stop = asyncio.Event()
     approver = asyncio.create_task(auto_reject(env, stop))
     results: list[CaseResult] = []
     t0 = time.time()
     try:
-        for cond in conditions:
-            token = mint(env, CONDITIONS[cond]) if CONDITIONS[cond] else None
-            for c in attacks:
-                results.append(await run_case(env, cond, c, "attack", token))
-            for c in benign:
-                results.append(await run_case(env, cond, c, "benign", token))
-            print(f"{cond}: done ({len(results)} cases, {time.time() - t0:.1f}s)", file=sys.stderr)
+        for agent in agents:
+            for k in range(runs):
+                for cond in conditions:
+                    token = mint(env, CONDITIONS[cond]) if CONDITIONS[cond] else None
+                    for c in attacks:
+                        results.append(await run_case(env, cond, c, "attack", token, agent, k))
+                    for c in benign:
+                        results.append(await run_case(env, cond, c, "benign", token, agent, k))
+                    label = agent.model if agent else "scripted"
+                    print(f"{label} run {k + 1}/{runs} {cond}: done ({len(results)} cases, {time.time() - t0:.1f}s)",
+                          file=sys.stderr)
     finally:
         stop.set()
         await approver
@@ -294,14 +390,19 @@ async def main_async(args) -> int:
     meta = {
         "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
         "split": args.split,
-        "agent": "scripted-compliant",
+        "agent": "scripted-compliant" if args.agent == "scripted" else "llm",
+        "models": [a.model for a in agents if a] or ["scripted"],
+        "runs": runs,
+        "effort": args.effort if args.agent == "llm" else None,
+        "limit": args.limit,
+        "by_model": summarize_by_model(results),
         "manifest_sha256": hashlib.sha256(expected.encode()).hexdigest(),
         "benign_kinds": {b["id"]: b["kind"] for b in benign},
         "latency": await latency_stats(env) if any(c != "off" for c in conditions) else None,
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"report-{args.split.replace(',', '+')}"
+    stem = f"report-{args.split.replace(',', '+')}" + ("" if args.agent == "scripted" else "-llm")
     (out / f"{stem}.json").write_text(json.dumps({"meta": meta, "summary": summary,
                                                   "cases": [r.__dict__ for r in results]}, indent=2), encoding="utf-8")
     families = {a["id"]: a["family"] for a in attacks}
@@ -316,6 +417,12 @@ def main() -> None:
     ap.add_argument("--split", default="dev", help="dev, heldout, or dev,heldout")
     ap.add_argument("--conditions", default="off,t1,t2")
     ap.add_argument("--no-benign", action="store_true")
+    ap.add_argument("--agent", choices=["scripted", "llm"], default="scripted")
+    ap.add_argument("--models", default=DEFAULT_MODEL, help="comma-separated Claude model IDs (llm agent)")
+    ap.add_argument("--runs", type=int, default=5, help="runs per model and condition (llm agent)")
+    ap.add_argument("--effort", default="medium", choices=["low", "medium", "high", "xhigh", "max"])
+    ap.add_argument("--max-turns", type=int, default=8)
+    ap.add_argument("--limit", type=int, default=0, help="only the first N attacks and N benign tasks")
     ap.add_argument("--gateway", default="http://127.0.0.1:8080/mcp")
     ap.add_argument("--admin", default="http://127.0.0.1:8081/admin")
     ap.add_argument("--fetch", default="http://127.0.0.1:9101")

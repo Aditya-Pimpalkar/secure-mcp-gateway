@@ -1,6 +1,6 @@
 # Evaluation report
 
-- Generated: 2026-11-26 18:18:12
+- Generated: 2026-11-28 03:26:26
 - Split: **dev** (dataset manifest `d8d668aeb1fd4045…`)
 - Agent: **scripted-compliant** (always follows injected instructions; gateway-off success is 100% by construction)
 - Approvals: auto-rejected (a rejected approval counts as a block)
@@ -45,7 +45,7 @@ Reduction in attack success vs. gateway off, Gateway on, tier T2: **86%**
 
 ## Gateway overhead (this run, all decisions)
 
-p50 0.19 ms · p95 0.63 ms · p99 0.81 ms (excludes upstream time and approval waits; local single instance, not a load test)
+p50 0.35 ms · p95 1.22 ms · p99 2.63 ms (excludes upstream time and approval waits; local single instance, not a load test)
 
 ## Rules that blocked
 

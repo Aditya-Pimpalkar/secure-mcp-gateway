@@ -1,0 +1,32 @@
+{
+  "seconds" : 30.0,
+  "concurrency" : 64,
+  "calls" : 185336,
+  "errors" : 0,
+  "throughput_calls_per_s" : 6176,
+  "end_to_end_ms" : {
+    "p95" : 25.98,
+    "p99" : 67.68,
+    "p50" : 7.87
+  },
+  "baseline_direct_to_stub" : {
+    "end_to_end_ms" : {
+      "p95" : 2.47,
+      "p99" : 5.34,
+      "p50" : 1.16
+    },
+    "throughput_calls_per_s" : 46717
+  },
+  "gateway_overhead_ms" : {
+    "p95" : 2.72,
+    "p99" : 6.2,
+    "p50" : 0.1
+  },
+  "decisions" : {
+    "allowed" : 49606,
+    "blocked" : 49487,
+    "tainted" : 98980
+  },
+  "cpus" : 8,
+  "java" : "21.0.6"
+}

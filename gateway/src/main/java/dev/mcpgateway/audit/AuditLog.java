@@ -15,58 +15,116 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Append-only, hash-chained JSONL audit log (DD-09). Each line carries {@code prev} (the previous line's hash)
  * and {@code hash} = SHA-256(prev + canonical entry). The head hash is exported to a separate file so that
  * rewriting the whole log and rebuilding the chain is detectable.
+ *
+ * <p>Writes use group commit: callers enqueue an entry and wait; one writer thread chains, writes and flushes
+ * whatever has queued up as a batch, then releases the waiting callers. {@link #append} still returns only after
+ * its entry is written, so the gateway's "audited before forwarding" guarantee holds, but concurrent callers
+ * share one flush instead of convoying on a lock.
  */
 public final class AuditLog implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(AuditLog.class);
     static final String GENESIS = "sha256:" + "0".repeat(64);
+    static final int MAX_BATCH = 512;
+
+    private record Pending(String canonicalEntry, CompletableFuture<Void> done) {}
+
+    private static final Pending STOP = new Pending(null, null);
 
     private final ObjectMapper json;
-    private final Path file;
     private final Path headFile;
     private final BufferedWriter out;
-    private String head;
-    private long count;
+    private final LinkedBlockingQueue<Pending> queue = new LinkedBlockingQueue<>();
+    private final Thread writer;
+    private volatile boolean closed;
+    private volatile String head;
+    private volatile long count;
 
     public AuditLog(Path file, Path headFile, ObjectMapper json) throws IOException {
         this.json = json;
-        this.file = file;
         this.headFile = headFile;
         if (file.getParent() != null) Files.createDirectories(file.getParent());
         this.head = Files.exists(file) ? lastHash(file) : GENESIS;
         this.out = Files.newBufferedWriter(file, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        // A platform thread: it does blocking file I/O in a tight loop.
+        this.writer = Thread.ofPlatform().daemon().name("audit-writer").start(this::writeLoop);
     }
 
-    public synchronized void append(DecisionRecord r) throws IOException {
-        ObjectNode entry = json.valueToTree(r);
-        String canonical = json.writeValueAsString(entry);
-        String hash = sha256(head + canonical);
-        ObjectNode line = json.createObjectNode();
-        line.put("prev", head);
-        line.put("hash", hash);
-        line.set("entry", entry);
-        out.write(json.writeValueAsString(line));
-        out.newLine();
-        out.flush();
-        head = hash;
-        count++;
+    /** Appends one entry and returns once it has been written and flushed. */
+    public void append(DecisionRecord r) throws IOException {
+        if (closed) throw new IOException("audit log is closed");
+        String canonical = json.writeValueAsString(json.valueToTree(r));
+        Pending p = new Pending(canonical, new CompletableFuture<>());
+        queue.add(p);
+        try {
+            p.done().get(30, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("interrupted while writing audit entry", e);
+        } catch (ExecutionException e) {
+            throw new IOException("audit write failed", e.getCause());
+        } catch (java.util.concurrent.TimeoutException e) {
+            throw new IOException("audit write timed out", e);
+        }
     }
 
-    public synchronized String head() { return head; }
+    private void writeLoop() {
+        List<Pending> batch = new ArrayList<>(MAX_BATCH);
+        while (true) {
+            try {
+                batch.add(queue.take());
+            } catch (InterruptedException e) {
+                return;
+            }
+            queue.drainTo(batch, MAX_BATCH - 1);
+            boolean stop = batch.remove(STOP);
+            if (!batch.isEmpty()) writeBatch(batch);
+            batch.clear();
+            if (stop) return;
+        }
+    }
 
-    public synchronized long count() { return count; }
+    private void writeBatch(List<Pending> batch) {
+        String h = head;
+        long n = count;
+        try {
+            for (Pending p : batch) {
+                String hash = sha256(h + p.canonicalEntry());
+                // Build the line by hand so the entry bytes are exactly the canonical string that was hashed.
+                out.write("{\"prev\":\"" + h + "\",\"hash\":\"" + hash + "\",\"entry\":" + p.canonicalEntry() + "}");
+                out.newLine();
+                h = hash;
+                n++;
+            }
+            out.flush();
+            head = h;
+            count = n;
+            for (Pending p : batch) p.done().complete(null);
+        } catch (IOException e) {
+            log.error("AUDIT WRITE FAILED for a batch of {}", batch.size(), e);
+            for (Pending p : batch) p.done().completeExceptionally(e);
+        }
+    }
+
+    public String head() { return head; }
+
+    public long count() { return count; }
 
     /** Writes the current head hash to the head file (called on a schedule). */
     public void exportHead() {
         if (headFile == null) return;
-        String h;
-        synchronized (this) { h = head; }
+        String h = head;
         try {
             Path tmp = headFile.resolveSibling(headFile.getFileName() + ".tmp");
             Files.writeString(tmp, Instant.now() + " " + h + System.lineSeparator(), StandardCharsets.UTF_8);
@@ -122,7 +180,15 @@ public final class AuditLog implements AutoCloseable {
     }
 
     @Override
-    public synchronized void close() throws IOException {
+    public void close() throws IOException {
+        if (closed) return;
+        closed = true;
+        queue.add(STOP);
+        try {
+            writer.join(10_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
         out.close();
         exportHead();
     }

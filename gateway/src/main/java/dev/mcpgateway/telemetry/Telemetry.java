@@ -42,7 +42,8 @@ public final class Telemetry {
     }
 
     public static Telemetry fromEnvironment() {
-        boolean configured = System.getenv().keySet().stream().anyMatch(k -> k.startsWith("OTEL_EXPORTER_OTLP"));
+        boolean configured = System.getenv().entrySet().stream()
+                .anyMatch(e -> e.getKey().startsWith("OTEL_EXPORTER_OTLP") && !e.getValue().isBlank());
         if (!configured) {
             System.setProperty("otel.traces.exporter", System.getProperty("otel.traces.exporter", "none"));
             System.setProperty("otel.metrics.exporter", System.getProperty("otel.metrics.exporter", "none"));

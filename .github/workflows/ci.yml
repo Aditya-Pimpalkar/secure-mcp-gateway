@@ -12,6 +12,12 @@ jobs:
   gateway:
     name: Gateway tests and coverage
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      REDIS_URL: redis://127.0.0.1:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -21,6 +27,11 @@ jobs:
           cache: maven
       - name: Test (JUnit 5, jqwik, coverage gate on policy and taint)
         run: mvn -B -f gateway/pom.xml verify
+      - name: Load test (fails if overhead p95 >= 20 ms or < 500 calls/s)
+        run: |
+          mvn -B -q -f gateway/pom.xml -DskipTests package
+          java -Dloadtest.enforce=true -cp gateway/target/gateway.jar dev.mcpgateway.tools.LoadTest 10 32 loadtest.json
+          { echo '### Load test'; echo '```json'; cat loadtest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -48,6 +59,8 @@ jobs:
       - run: mvn -B -q -f gateway/pom.xml -DskipTests package
       - name: Check frozen dataset hashes
         run: cd eval && python -m gateway_eval.run --check-manifest
+      - name: Harness unit tests (offline, no API key)
+        run: cd eval && python -m pytest -q tests
       - name: Start demo servers and gateway
         run: |
           mkdir -p data
@@ -56,6 +69,7 @@ jobs:
             python servers/demo_servers.py "${s%%:*}" --port "${s##*:}" > "data/${s%%:*}.log" 2>&1 &
           done
           java -jar gateway/target/gateway.jar config/gateway.yaml > data/gateway.log 2>&1 &
+          python dashboard/server.py --port 8090 > data/dashboard.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8080/healthz && break; sleep 1; done
       - name: Run evaluation
         run: |
@@ -63,6 +77,15 @@ jobs:
           python -m gateway_eval.run --split heldout --out results \
             --token-cmd "java -cp ../gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens mint ../config/dev-keys"
           cat results/report-heldout.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Accessibility check (axe, WCAG 2.2 AA, light and dark)
+        working-directory: dashboard/a11y
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          DASHBOARD_URL=http://127.0.0.1:8090 node check.mjs
       - name: Verify audit hash chain
         run: java -cp gateway/target/gateway.jar dev.mcpgateway.tools.AuditVerify data/audit.jsonl
       - uses: actions/upload-artifact@v4

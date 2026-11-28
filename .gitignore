@@ -18,3 +18,4 @@ servers/fixtures/web/demo-site.local/eval/
 .idea/
 .vscode/
 .jqwik-database
+node_modules/

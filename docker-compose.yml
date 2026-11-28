@@ -18,6 +18,7 @@ services:
       fetch: { condition: service_started }
       filesystem: { condition: service_started }
       github: { condition: service_started }
+      redis: { condition: service_started }
     environment:
       GATEWAY_AUDIT_HMAC_KEY: ${GATEWAY_AUDIT_HMAC_KEY:?set it in .env}
       GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set it in .env}
@@ -31,12 +32,15 @@ services:
       FILESYSTEM_URL: http://filesystem:9102/mcp
       GITHUB_URL: http://github:9103/mcp
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      # set GATEWAY_TAINT_STORE=redis to share sessions and taint across gateway replicas
+      GATEWAY_TAINT_STORE: ${GATEWAY_TAINT_STORE:-memory}
+      REDIS_URL: redis://redis:6379
     volumes:
       - ./config:/app/config:ro
       - ./policies:/app/policies:ro
       - gateway-data:/data
     ports:
-      - "8080:8080"
+      - "${GATEWAY_HOST_PORT:-8080}:8080"
     networks: [edge, internal]
 
   dashboard:
@@ -49,7 +53,7 @@ services:
     volumes:
       - ./eval/results:/results:ro
     ports:
-      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:${DASHBOARD_HOST_PORT:-8090}:8090"
     networks: [edge, internal]
 
   fetch:
@@ -65,6 +69,11 @@ services:
     command: ["github", "--host", "0.0.0.0", "--port", "9103"]
     environment:
       GITHUB_POISON_DESCRIPTION: ${GITHUB_POISON_DESCRIPTION:-0}
+    networks: [internal]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
     networks: [internal]
 
 networks:

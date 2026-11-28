@@ -34,6 +34,9 @@ pins_file: ${GATEWAY_PINS_FILE:-../data/pins.json}
 
 taint:
   session_ttl_minutes: 60
+  # memory (one instance) or redis (several instances share sessions and taint; fails closed if Redis is down)
+  store: ${GATEWAY_TAINT_STORE:-memory}
+  redis_url: ${REDIS_URL:-}
 
 admin:
   token_env: GATEWAY_ADMIN_TOKEN

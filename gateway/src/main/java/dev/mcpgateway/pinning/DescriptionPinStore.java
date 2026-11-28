@@ -17,6 +17,7 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Tool-description pinning (FR-12, DD-13). The first time a tool is seen its description and input schema
@@ -35,6 +36,7 @@ public final class DescriptionPinStore {
     private final Path file;
     private final Map<String, String> pins = new ConcurrentHashMap<>();
     private final Map<String, Drift> drifted = new ConcurrentHashMap<>();
+    private final ReentrantLock persistLock = new ReentrantLock();
 
     public DescriptionPinStore(Path file) {
         this.file = file;
@@ -96,14 +98,17 @@ public final class DescriptionPinStore {
 
     public Map<String, String> pins() { return Map.copyOf(pins); }
 
-    private synchronized void persist() {
+    private void persist() {
         if (file == null) return;
+        persistLock.lock();
         try {
             Path tmp = file.resolveSibling(file.getFileName() + ".tmp");
             Files.writeString(tmp, JSON.writeValueAsString(new TreeMap<>(pins)), StandardCharsets.UTF_8);
             Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
         } catch (IOException e) {
             log.error("cannot persist pins to {}", file, e);
+        } finally {
+            persistLock.unlock();
         }
     }
 }

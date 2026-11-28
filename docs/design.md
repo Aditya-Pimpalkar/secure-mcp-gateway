@@ -40,16 +40,16 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 | FR-03 | YAML policy per agent: tools, argument constraints, egress allow-list, sensitive flag, approval rules; deny by default; validated on load | P0 | Done. JSON Schema plus semantic checks |
 | FR-04 | Filter tools/list per agent | P0 | Done |
 | FR-05 | Append-only audit log: agent, tool, decision, rule, policy version, taint evidence; secrets redacted; HMAC argument hashes | P0 | Done. Hash-chained; written before forwarding |
-| FR-06 | Trust labels per server; untrusted outputs recorded in a per-session taint store | P0 | Done. In memory with TTL |
+| FR-06 | Trust labels per server; untrusted outputs recorded in a per-session taint store | P0 | Done. In memory, or Redis for several instances |
 | FR-07 | T1: extract and normalize indicators from untrusted output; flag later arguments containing them | P0 | Done |
 | FR-08 | T2: once tainted, `sensitive: true` tools follow `on_taint` (default block) | P0 | Done |
 | FR-09 | T3: fuzzy matching for sensitive tools | P2 | Not started (T3 currently behaves as T2) |
-| FR-10 | Evaluation harness: dev and held-out attack sets, 50+ benign tasks, JSON plus Markdown report | P0 | Done for the scripted agent; model-based agents next |
+| FR-10 | Evaluation harness: dev and held-out attack sets, 50+ benign tasks, JSON plus Markdown report | P0 | Done: scripted agent, and a Claude agent across models and runs (ranges); model results not yet published |
 | FR-11 | Human approval via dashboard or API; reject after timeout (60 s) | P1 | Done |
 | FR-12 | Tool-description pinning; block or alert on change | P1 | Done |
 | FR-13 | OpenTelemetry traces and metrics per decision | P0 | Done |
 | FR-14 | Read-only dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
-| FR-15 | One-command deployment; one identity per agent | P1 | Docker Compose done; Azure (Bicep/azd) next |
+| FR-15 | One-command deployment; one identity per agent | P1 | Docker Compose and Azure Bicep done; Azure not yet deployed |
 | FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
 | FR-17 | Per-agent rate limits | P1 | Done |
 | FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
@@ -59,11 +59,11 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 
 | Area | Requirement |
 |---|---|
-| Performance | Added latency under 20 ms p95 per tool call; 500+ calls per second on one small instance |
+| Performance | Added latency under 20 ms p95 per tool call; 500+ calls per second on one small instance (measured: p95 2.7 ms, 6,176 calls/s; enforced in CI) |
 | Reliability | Fail closed: if policy can't load or the taint store is down, calls are denied |
 | Security | No secrets in the repo; least-privilege identities; STRIDE threat model maintained |
 | Privacy | Keyed (HMAC) argument hashes plus redacted previews; key from the environment or a vault; no third-party telemetry by default |
-| Accessibility | Dashboard meets WCAG 2.2 AA: keyboard navigation, screen-reader labels, no color-only status |
+| Accessibility | Dashboard meets WCAG 2.2 AA: keyboard navigation, screen-reader labels, no color-only status (axe check in CI, light and dark) |
 | Portability | Core uses only MCP, OAuth 2.1, OpenTelemetry and YAML; cloud services sit behind adapters |
 | Testability | 85%+ coverage of policy and taint code (enforced by JaCoCo); property-based tests for indicator normalization |
 
@@ -131,6 +131,16 @@ Implementation choices not in the original log:
   client session is then a single taint session across servers, which is what taint tracking needs.
 - **Blocked calls are tool results with `isError: true`**, not JSON-RPC errors, so the agent's model can read the
   rule and explain it.
+- **Jetty behind the JDK HttpServer API.** The handlers use `com.sun.net.httpserver`, and Jetty's SPI
+  (`jetty-http-spi`) supplies the server. The JDK's built-in server topped out near 400 calls/s in the load test;
+  Jetty, with no handler changes, reached about 6,000.
+- **No blocking I/O under `synchronized`.** On Java 21 a virtual thread that blocks inside a monitor pins its
+  carrier thread. Opening upstream sessions under `synchronized` deadlocked the gateway under load once every
+  carrier was pinned. Upstream session setup uses a `ReentrantLock`, and the audit log uses group commit (one
+  writer thread, one flush per batch). Callers still return only after their entry is written.
+- **Shared state for several instances.** With `taint.store: redis`, both the taint store and a session directory
+  live in Redis. Any replica can serve any session without sticky routing, and upstream MCP sessions open lazily
+  on whichever replica needs them.
 
 ### 2.3 Threat model (STRIDE summary)
 
