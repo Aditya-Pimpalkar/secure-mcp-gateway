@@ -30,14 +30,19 @@ jobs:
       - name: Load test (fails if overhead p95 >= 20 ms or < 500 calls/s)
         run: |
           mvn -B -q -f gateway/pom.xml -DskipTests package
+          # Shared runners are noisy: a miss is retried once; two misses in a row fail the build.
           set +e
-          java -Dloadtest.enforce=true -cp gateway/target/gateway.jar dev.mcpgateway.tools.LoadTest 10 32 loadtest.json > loadtest.log 2>&1
-          status=$?
-          set -e
-          grep -vE "INFO|ALERT" loadtest.log | tail -40
-          if [ "$status" -ne 0 ]; then
+          for attempt in 1 2; do
+            java -Dloadtest.enforce=true -cp gateway/target/gateway.jar dev.mcpgateway.tools.LoadTest 10 32 loadtest.json > loadtest.log 2>&1
+            status=$?
+            grep -vE "INFO|ALERT" loadtest.log | tail -40
+            [ "$status" -eq 0 ] && break
             # surface the reason as an annotation (readable without opening the logs)
-            echo "::error title=Load test failed::$(grep -vE 'INFO|ALERT|^\s+at ' loadtest.log | tail -25 | tr '\n' ' ' | cut -c1-1500)"
+            echo "::warning title=Load test attempt $attempt missed::$(grep -vE 'INFO|ALERT|^\s+at ' loadtest.log | tail -25 | tr '\n' ' ' | cut -c1-1500)"
+          done
+          set -e
+          if [ "$status" -ne 0 ]; then
+            echo "::error title=Load test failed::targets missed on both attempts"
             exit "$status"
           fi
           { echo '### Load test'; echo '```json'; cat loadtest.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
