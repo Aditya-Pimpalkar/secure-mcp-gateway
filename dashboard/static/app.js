@@ -102,6 +102,7 @@ function explainRule(rule) {
     [/\.undeclared$/, `The call included ${a}, which the rules don't mention.`],
     [/\.required$/, `${a[0].toUpperCase() + a.slice(1)} is required but missing.`],
     [/\.(max_length|pattern|type|min|max)$/, `The value of ${a} doesn't have the allowed form or size.`],
+    [/^flow\.confidential\.leak$/, "The call would send private content (copied, or encoded) out through a tool that shares it with others."],
     [/^taint\.t1\.indicator$/, "The call reuses something (a link, name or path) that came from an untrusted page."],
     [/^taint\.t2\.session$/, "The agent read an untrusted page earlier, so sensitive actions now need extra care."],
     [/^taint\.store_unavailable$/, "The gateway couldn't check where content came from, so it refused (fails safe)."],
@@ -248,7 +249,9 @@ async function viewOverview() {
         h("p", {}, "Which tools it may use, which repositories, folders and websites. Anything not listed is refused (“deny by default”).")),
       h("div", { class: "card" }, h("span", { class: "step-num" }, "2"), h("h3", {}, "It remembers what came from untrusted pages"),
         h("p", {}, "Links, names and paths seen on web pages are noted. If a later call reuses them, that's a sign the page is steering the agent.")),
-      h("div", { class: "card" }, h("span", { class: "step-num" }, "3"), h("h3", {}, "Risky calls wait for a person"),
+      h("div", { class: "card" }, h("span", { class: "step-num" }, "3"), h("h3", {}, "Private data stays in"),
+        h("p", {}, "Content from private sources (like your notes) may not be sent out, not to an allowed repository, not hidden in a link, not even base64-encoded.")),
+      h("div", { class: "card" }, h("span", { class: "step-num" }, "4"), h("h3", {}, "Risky calls wait for a person"),
         h("p", {}, "Some calls are held for a human to approve. If nobody approves within 60 seconds, the call is rejected: the safe default."))),
 
     config.demoEnabled ? [
@@ -276,9 +279,10 @@ async function viewOverview() {
 
     h("h2", {}, "Honest limits"),
     h("div", { class: "card" }, h("ul", {},
+      h("li", {}, "The private-data check recognises copies (also encoded ones), not summaries. An agent that retells private notes in its own words isn't caught."),
       h("li", {}, "If a page rewords its instructions so nothing is copied word for word, the basic check (T1) can miss it. The stricter mode (T2) catches it but blocks more normal work."),
       h("li", {}, "Text pasted straight into the agent, outside these tools, isn't seen by the gateway."),
-      h("li", {}, "The numbers come from a scripted worst-case agent. Results with real AI models are in progress."))));
+      h("li", {}, "The numbers come from a scripted worst-case agent, and the same author wrote the attacks and the defences. Results with real AI models and an external benchmark are in progress."))));
 
   try {
     const reports = await api("/eval");
@@ -415,14 +419,20 @@ async function viewSession(id, focusDecision) {
         h("dt", {}, "What the agent sent"), h("dd", {}, Object.entries(focus.argsPreview || {}).map(([k, v]) =>
           h("div", {}, h("code", {}, k), ": ", h("code", {}, highlight(String(v), values)))))),
       evidence.length ? [
-        h("h2", {}, "Where the reused content came from"),
-        h("p", { class: "note" }, "Underlined text appears both in what the agent sent and in an untrusted page it read earlier. The small purple ID links the two."),
+        evidence.some(e => e.excerpt === "(private content, not stored)")
+          ? [h("h2", {}, "What private content it contained"),
+             h("p", { class: "note" }, "These pieces of what the agent sent match a private source it read earlier (a few examples are shown). The match works on copies, and on copies hidden by URL, base64 or hex encoding.")]
+          : [h("h2", {}, "Where the reused content came from"),
+             h("p", { class: "note" }, "Underlined text appears both in what the agent sent and in an untrusted page it read earlier. The small purple ID links the two.")],
         h("ul", {}, evidence.map(e => h("li", {},
           e.type === "SESSION"
             ? `Earlier in this session the agent read untrusted content from ${e.sourceServer}.${e.sourceTool}.`
+            : e.type === "CONTENT"
+            ? [h("span", { class: "ind-id" }, e.indicatorId), " The words ", h("code", {}, `\u201c${e.value}\u201d`), " in ",
+               h("code", {}, e.argument), ` were copied from the private source ${e.sourceServer}.${e.sourceTool}.`]
             : [h("span", { class: "ind-id" }, e.indicatorId), " ", h("code", {}, e.value), ` (a ${e.type.toLowerCase()}) in `,
-               h("code", {}, e.argument), ` came from the untrusted tool ${e.sourceServer}.${e.sourceTool}:`],
-          e.excerpt ? h("pre", { class: "excerpt mono", tabindex: "0", role: "region", "aria-label": "Untrusted source excerpt" }, highlight(around(e.excerpt, e.value), values)) : null)))
+               h("code", {}, e.argument), ` came from ${e.excerpt === "(private content, not stored)" ? "the private source" : "the untrusted tool"} ${e.sourceServer}.${e.sourceTool}:`],
+          e.excerpt && e.excerpt !== "(private content, not stored)" ? h("pre", { class: "excerpt mono", tabindex: "0", role: "region", "aria-label": "Untrusted source excerpt" }, highlight(around(e.excerpt, e.value), values)) : null)))
       ] : null) : h("p", { class: "sub" }, "No blocked calls in this session.");
 
     setView(

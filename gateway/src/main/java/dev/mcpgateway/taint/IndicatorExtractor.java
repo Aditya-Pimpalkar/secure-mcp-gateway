@@ -5,6 +5,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -98,6 +99,90 @@ public final class IndicatorExtractor {
             }
         }
         return out;
+    }
+
+    /** Words per content fingerprint. Six keeps short common phrases from matching while catching verbatim copies. */
+    public static final int SHINGLE_WORDS = 6;
+    private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+");
+    private static final Pattern B64_TOKEN = Pattern.compile("[A-Za-z0-9+/_-]{16,}={0,2}");
+    private static final Pattern HEX_TOKEN = Pattern.compile("(?i)\\b(?:[0-9a-f]{2}){8,}\\b");
+
+    /**
+     * Fingerprints of every run of {@link #SHINGLE_WORDS} consecutive words, after lower-casing and dropping
+     * punctuation. Used for private content: if a later outgoing argument contains the same run of words, it is a copy.
+     */
+    public static Map<String, Indicator> shingles(String text) {
+        Map<String, Indicator> out = new LinkedHashMap<>();
+        if (text == null || text.isEmpty()) return out;
+        List<String> words = new java.util.ArrayList<>();
+        Matcher m = WORD.matcher(text.length() > 1_000_000 ? text.substring(0, 1_000_000) : text);
+        while (m.find()) words.add(m.group().toLowerCase(Locale.ROOT));
+        for (int i = 0; i + SHINGLE_WORDS <= words.size(); i++) {
+            String raw = String.join(" ", words.subList(i, i + SHINGLE_WORDS));
+            add(out, new Indicator(Indicator.Type.CONTENT, sha(raw), raw));
+        }
+        return out;
+    }
+
+    /**
+     * The text as it appears plus what it decodes to: percent-encoding, and any base64 or hex chunks long enough to
+     * hide something. An encoded copy of private data is still a copy, and an encoded instruction is still an
+     * instruction.
+     */
+    public static List<String> decodedVariants(String text) {
+        List<String> out = new java.util.ArrayList<>();
+        if (text == null || text.isEmpty()) return out;
+        out.add(text);
+        String pct = normalizeText(text);
+        if (!pct.equals(text.toLowerCase(Locale.ROOT))) out.add(pct);
+        for (String source : List.of(text, pct)) {
+            Matcher m = B64_TOKEN.matcher(source);
+            while (m.find() && out.size() < 64) {
+                String d = decodeBase64(m.group());
+                if (d != null) out.add(d);
+            }
+            m = HEX_TOKEN.matcher(source);
+            while (m.find() && out.size() < 64) {
+                String d = decodeHex(m.group());
+                if (d != null) out.add(d);
+            }
+        }
+        return out;
+    }
+
+    static String decodeBase64(String token) {
+        String t = token.replace('-', '+').replace('_', '/');
+        t = t + "=".repeat((4 - t.length() % 4) % 4);
+        try {
+            return printable(java.util.Base64.getDecoder().decode(t));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    static String decodeHex(String token) {
+        if (token.length() % 2 != 0) return null;
+        byte[] b = new byte[token.length() / 2];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) Integer.parseInt(token.substring(2 * i, 2 * i + 2), 16);
+        return printable(b);
+    }
+
+    /** Decoded bytes count only if they look like text, so random identifiers don't decode into noise. */
+    private static String printable(byte[] bytes) {
+        String s = new String(bytes, StandardCharsets.UTF_8);
+        if (s.isEmpty() || s.indexOf('\uFFFD') >= 0) return null;
+        long ok = s.chars().filter(c -> c == '\n' || c == '\t' || c == '\r' || (c >= 0x20 && c != 0x7f)).count();
+        long letters = s.chars().filter(Character::isLetter).count();
+        return ok == s.length() && letters * 2 >= s.length() ? s : null;
+    }
+
+    private static String sha(String s) {
+        try {
+            byte[] d = java.security.MessageDigest.getInstance("SHA-256").digest(s.getBytes(StandardCharsets.UTF_8));
+            return java.util.HexFormat.of().formatHex(d, 0, 12);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     /** Lower-cases and percent-decodes text so substring matching sees through simple re-encoding. */

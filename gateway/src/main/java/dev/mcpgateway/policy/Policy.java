@@ -26,7 +26,7 @@ public record Policy(
     public Policy {
         tools = tools == null ? List.of() : List.copyOf(tools);
         egress = egress == null ? new Egress(List.of()) : egress;
-        taint = taint == null ? new Taint(TaintTier.T1, List.of()) : taint;
+        taint = taint == null ? new Taint(TaintTier.T1, List.of(), List.of()) : taint;
         approval = approval == null ? new Approval(60) : approval;
     }
 
@@ -55,7 +55,9 @@ public record Policy(
             @JsonProperty("args") Map<String, ArgConstraint> args,
             @JsonProperty("allow_other_args") Boolean allowOtherArgs,
             @JsonProperty("on_taint") OnTaint onTaint,
-            @JsonProperty("require_approval") Boolean requireApproval) {
+            @JsonProperty("require_approval") Boolean requireApproval,
+            @JsonProperty("sink") Boolean sink,
+            @JsonProperty("on_leak") OnTaint onLeak) {
 
         public ToolRule {
             args = args == null ? Map.of() : Map.copyOf(args);
@@ -65,6 +67,11 @@ public record Policy(
         public boolean isSensitive() { return Boolean.TRUE.equals(sensitive); }
         public boolean otherArgsAllowed() { return Boolean.TRUE.equals(allowOtherArgs); }
         public boolean alwaysRequiresApproval() { return Boolean.TRUE.equals(requireApproval); }
+
+        /** A tool that sends data out of the system (a URL fetch, a public issue). Private content may not reach it. */
+        public boolean isSink() { return Boolean.TRUE.equals(sink); }
+
+        public OnTaint effectiveOnLeak() { return onLeak == null ? OnTaint.BLOCK : onLeak; }
 
         /** Sensitive tools default to block when tainted; non-sensitive tools are flagged but allowed. */
         public OnTaint effectiveOnTaint() {
@@ -112,13 +119,20 @@ public record Policy(
 
     public record Taint(
             @JsonProperty("tier") TaintTier tier,
-            @JsonProperty("untrusted_servers") List<String> untrustedServers) {
+            @JsonProperty("untrusted_servers") List<String> untrustedServers,
+            @JsonProperty("confidential_sources") List<String> confidentialSources) {
         public Taint {
             tier = tier == null ? TaintTier.T1 : tier;
             untrustedServers = untrustedServers == null ? List.of() : List.copyOf(untrustedServers);
+            confidentialSources = confidentialSources == null ? List.of() : List.copyOf(confidentialSources);
         }
 
         public Set<String> untrustedSet() { return Set.copyOf(untrustedServers); }
+
+        /** True if output of this tool is private: listed as "server" or as "server.tool". */
+        public boolean isConfidential(String server, String qualifiedTool) {
+            return confidentialSources.contains(server) || confidentialSources.contains(qualifiedTool);
+        }
     }
 
     public record Approval(@JsonProperty("timeout_seconds") int timeoutSeconds) {

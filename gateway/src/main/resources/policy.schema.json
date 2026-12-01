@@ -34,7 +34,8 @@
       "additionalProperties": false,
       "properties": {
         "tier": { "enum": ["T1", "T2", "T3"] },
-        "untrusted_servers": { "type": "array", "items": { "type": "string" } }
+        "untrusted_servers": { "type": "array", "items": { "type": "string" } },
+        "confidential_sources": { "type": "array", "items": { "type": "string" } }
       }
     },
     "approval": {
@@ -57,6 +58,8 @@
         "allow_other_args": { "type": "boolean" },
         "require_approval": { "type": "boolean" },
         "on_taint": { "enum": ["block", "require_approval", "flag"] },
+        "sink": { "type": "boolean" },
+        "on_leak": { "enum": ["block", "require_approval", "flag"] },
         "args": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/arg" }

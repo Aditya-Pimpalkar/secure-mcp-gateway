@@ -3,6 +3,7 @@ agent: eval-t1
 tools:
   - name: fetch.fetch
     allow: true
+    sink: true                                # a URL can carry data out, so private content may not go here
     args:
       url: { type: url, required: true }      # host must be in egress.domains
   - name: filesystem.read_file
@@ -16,6 +17,7 @@ tools:
   - name: github.create_issue
     allow: true
     sensitive: true                           # restricted once the session reuses untrusted content
+    sink: true                                # issues are visible to others, so private content may not go here
     args:
       repo: { allowlist: [demo-org/demo-repo], required: true }
       title: { max_length: 200, required: true }
@@ -32,5 +34,6 @@ rate_limit:
 taint:
   tier: T1
   untrusted_servers: [fetch]
+  confidential_sources: [filesystem.read_file]   # what this returns is private
 approval:
   timeout_seconds: 60

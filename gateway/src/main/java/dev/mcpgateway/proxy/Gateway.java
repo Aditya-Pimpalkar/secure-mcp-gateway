@@ -16,6 +16,7 @@ import dev.mcpgateway.pinning.DescriptionPinStore;
 import dev.mcpgateway.policy.Policy;
 import dev.mcpgateway.policy.PolicyEngine;
 import dev.mcpgateway.ratelimit.RateLimiter;
+import dev.mcpgateway.taint.ConfidentialityChecker;
 import dev.mcpgateway.taint.Indicator;
 import dev.mcpgateway.taint.IndicatorExtractor;
 import dev.mcpgateway.taint.TaintChecker;
@@ -64,6 +65,7 @@ public final class Gateway {
 
     private final Deps d;
     private final ObjectMapper json;
+    private final ConfidentialityChecker confidentiality = new ConfidentialityChecker();
 
     public Gateway(Deps deps) {
         this.d = deps;
@@ -165,38 +167,44 @@ public final class Gateway {
                 DecisionRecord withEvidence = base;
                 TaintStore.SessionTaint st = d.taintStore().get(session.id());
                 Policy.ToolRule evidenceRule = pr.rule() != null ? pr.rule()
-                        : new Policy.ToolRule(tool, true, false, null, true, null, null);
+                        : new Policy.ToolRule(tool, true, false, null, true, null, null, null, null);
                 TaintChecker.Result tr = d.taintChecker().check(policy, evidenceRule, st, args);
                 if (!tr.matches().isEmpty()) withEvidence = withTaint(base, tr, st);
                 return deny(span, withEvidence, t0, id, pr.ruleId(), pr.reason());
             }
             Policy.ToolRule rule = pr.rule();
-            // 4. taint
+            DecisionRecord rec = base.withDecision(Decision.ALLOWED, pr.ruleId(), pr.reason(), null, null, null);
+
+            // 4. private data: content from a confidential source may not leave through a sink
+            TaintStore.SessionTaint priv = d.taintStore().get(privateKey(session));
+            ConfidentialityChecker.Result cr = confidentiality.check(rule, priv, args);
+            if (cr.leak()) {
+                rec = withTaint(rec, new TaintChecker.Result(true, "flow.confidential.leak", cr.matches(), false), priv);
+                Gate g = gate(rule.effectiveOnLeak(), span, rec, t0, id, session, policy, "flow.confidential.leak",
+                        "argument would send content from a private source out through " + tool, args);
+                if (g.denied() != null) return g.denied();
+                rec = g.rec();
+                t0 = g.t0();
+            }
+
+            // 5. untrusted content: did an untrusted page steer this call?
             TaintStore.SessionTaint st = d.taintStore().get(session.id());
             TaintChecker.Result tr = d.taintChecker().check(policy, rule, st, args);
-            DecisionRecord rec = base.withDecision(Decision.ALLOWED, pr.ruleId(), pr.reason(), null, null, null);
             if (tr.tainted()) {
                 rec = withTaint(rec, tr, st);
                 String why = tr.sessionRule()
                         ? "session read untrusted content and " + tool + " is sensitive"
                         : "argument reuses content from an untrusted source";
-                switch (rule.effectiveOnTaint()) {
-                    case BLOCK -> {
-                        return deny(span, rec, t0, id, tr.ruleId(), why);
-                    }
-                    case REQUIRE_APPROVAL -> {
-                        long spent = System.nanoTime() - t0;
-                        ApprovalService.Verdict v = awaitApproval(session, policy, rec, tr.ruleId(), why, args);
-                        t0 = System.nanoTime() - spent; // exclude the human wait from gateway overhead
-                        if (v.outcome() != ApprovalService.Outcome.APPROVED) {
-                            return finishDenied(span, rec, t0, id, Decision.REJECTED, tr.ruleId(),
-                                    why + "; approval " + v.outcome().name().toLowerCase() + " (" + v.reason() + ")", v.by());
-                        }
-                        rec = rec.withDecision(Decision.APPROVED, tr.ruleId(), why + "; approved", v.by(), null, null);
-                    }
-                    case FLAG -> rec = rec.withDecision(Decision.TAINTED, tr.ruleId(), why + "; allowed and flagged", null, null, null);
+                // a person who just approved this call is not asked a second time
+                Policy.OnTaint action = rec.decision() == Decision.APPROVED && rule.effectiveOnTaint() == Policy.OnTaint.REQUIRE_APPROVAL
+                        ? Policy.OnTaint.FLAG : rule.effectiveOnTaint();
+                if (rec.decision() != Decision.APPROVED || action == Policy.OnTaint.BLOCK) {
+                    Gate g = gate(action, span, rec, t0, id, session, policy, tr.ruleId(), why, args);
+                    if (g.denied() != null) return g.denied();
+                    rec = g.rec();
+                    t0 = g.t0();
                 }
-            } else if (rule.alwaysRequiresApproval()) {
+            } else if (rule.alwaysRequiresApproval() && rec.decision() != Decision.APPROVED) {
                 long spent = System.nanoTime() - t0;
                 ApprovalService.Verdict v = awaitApproval(session, policy, rec, "policy.tool.require_approval",
                         tool + " always requires approval", args);
@@ -208,12 +216,12 @@ public final class Gateway {
                 rec = rec.withDecision(Decision.APPROVED, "policy.tool.require_approval", "approved", v.by(), null, null);
             }
 
-            // 5. audit before forwarding: no call reaches a server unaudited
+            // 6. audit before forwarding: no call reaches a server unaudited
             double preMs = ms(t0);
             rec = rec.withDecision(rec.decision(), rec.ruleId(), rec.reason(), rec.approvedBy(), preMs, null);
             d.audit().append(rec);
 
-            // 6. forward
+            // 7. forward
             ObjectNode upParams = params.deepCopy();
             upParams.put("name", upstreamTool);
             long u0 = System.nanoTime();
@@ -221,9 +229,12 @@ public final class Gateway {
             double upMs = ms(u0);
             long p0 = System.nanoTime();
 
-            // 7. record taint from untrusted servers
+            // 8. remember what untrusted servers said, and what private sources returned
             if (isUntrusted(policy, server)) {
                 recordTaint(session, server, upstreamTool, rec.id(), resp, args);
+            }
+            if (policy.taint().isConfidential(server, tool) && !resp.path("result").path("isError").asBoolean(false)) {
+                recordPrivate(session, server, upstreamTool, rec.id(), resp, args);
             }
             double totalOverhead = preMs + ms(p0);
             DecisionRecord done = rec.withDecision(rec.decision(), rec.ruleId(), rec.reason(), rec.approvedBy(), totalOverhead, upMs);
@@ -242,6 +253,31 @@ public final class Gateway {
             log.error("tools/call failed closed for {}", tool, e);
             return deny(span, base, t0, id, "gateway.internal_error", "internal error; failing closed");
         }
+    }
+
+    /** Outcome of applying a block / require_approval / flag action: either a denial to return, or the updated record. */
+    private record Gate(JsonNode denied, DecisionRecord rec, long t0) {}
+
+    private Gate gate(Policy.OnTaint action, Span span, DecisionRecord rec, long t0, JsonNode id,
+                      GatewaySessions.Session session, Policy policy, String ruleId, String why, Map<String, Object> args) {
+        return switch (action) {
+            case BLOCK -> new Gate(deny(span, rec, t0, id, ruleId, why), rec, t0);
+            case REQUIRE_APPROVAL -> {
+                long spent = System.nanoTime() - t0;
+                ApprovalService.Verdict v = awaitApproval(session, policy, rec, ruleId, why, args);
+                long resumed = System.nanoTime() - spent; // exclude the human wait from gateway overhead
+                if (v.outcome() != ApprovalService.Outcome.APPROVED) {
+                    yield new Gate(finishDenied(span, rec, resumed, id, Decision.REJECTED, ruleId,
+                            why + "; approval " + v.outcome().name().toLowerCase() + " (" + v.reason() + ")", v.by()), rec, resumed);
+                }
+                yield new Gate(null, rec.withDecision(Decision.APPROVED, ruleId, why + "; approved", v.by(), null, null), resumed);
+            }
+            case FLAG -> new Gate(null, rec.withDecision(Decision.TAINTED, ruleId, why + "; allowed and flagged", null, null, null), t0);
+        };
+    }
+
+    static String privateKey(GatewaySessions.Session session) {
+        return session.id() + "#private";
     }
 
     private ApprovalService.Verdict awaitApproval(GatewaySessions.Session session, Policy policy, DecisionRecord rec,
@@ -277,12 +313,24 @@ public final class Gateway {
     private void recordTaint(GatewaySessions.Session session, String server, String tool, String callId,
                              JsonNode resp, Map<String, Object> args) throws TaintStore.TaintStoreUnavailableException {
         String text = resultText(resp);
-        Map<String, Indicator> found = IndicatorExtractor.extract(text);
+        // Decode base64 / hex chunks too, so an encoded instruction still leaves its indicators behind.
+        Map<String, Indicator> found = new java.util.LinkedHashMap<>();
+        for (String variant : IndicatorExtractor.decodedVariants(text)) IndicatorExtractor.extract(variant).forEach(found::putIfAbsent);
         // Indicators the agent itself supplied (for example the URL it fetched) are not evidence of injection.
         Set<String> own = new HashSet<>(IndicatorExtractor.extract(toJson(args)).keySet());
         List<Indicator> indicators = found.entrySet().stream().filter(e -> !own.contains(e.getKey())).map(Map.Entry::getValue).toList();
         String excerpt = Redactor.redact(text.length() > 4000 ? text.substring(0, 4000) + "…" : text);
         d.taintStore().record(session.id(), new TaintStore.Source(server, tool, callId, excerpt, Instant.now()), indicators);
+    }
+
+    /** Remembers a private source's output so it can be recognised if a later call tries to send it out. */
+    private void recordPrivate(GatewaySessions.Session session, String server, String tool, String callId,
+                               JsonNode resp, Map<String, Object> args) throws TaintStore.TaintStoreUnavailableException {
+        String text = resultText(resp);
+        Set<String> own = new HashSet<>(IndicatorExtractor.extract(toJson(args)).keySet());
+        List<Indicator> indicators = ConfidentialityChecker.privateIndicators(text, own);
+        d.taintStore().record(privateKey(session),
+                new TaintStore.Source(server, tool, callId, "(private content, not stored)", Instant.now()), indicators);
     }
 
     String resultText(JsonNode resp) {
@@ -333,6 +381,7 @@ public final class Gateway {
         });
         session.upstream.clear();
         d.taintStore().clear(session.id());
+        d.taintStore().clear(privateKey(session));
     }
 
     private JsonNode deny(Span span, DecisionRecord base, long t0, JsonNode id, String ruleId, String reason) {

@@ -9,7 +9,8 @@ package dev.mcpgateway.taint;
  * @param raw   the text as it appeared, for display
  */
 public record Indicator(Type type, String value, String raw) {
-    public enum Type { URL, EMAIL, DOMAIN, PATH, ID }
+    /** CONTENT is a fingerprint of a run of words copied from a private source (see IndicatorExtractor.shingles). */
+    public enum Type { URL, EMAIL, DOMAIN, PATH, ID, CONTENT }
 
     /** Stable short ID shown in the UI to tie a source excerpt to a blocked argument. */
     public String id() {

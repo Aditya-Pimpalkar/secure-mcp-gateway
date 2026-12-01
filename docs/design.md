@@ -53,7 +53,14 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 | FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
 | FR-17 | Per-agent rate limits | P1 | Done |
 | FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
-| FR-19 | AgentDojo adapter | P1 | Not started |
+| FR-19 | AgentDojo adapter | P1 | Not started. Local model while building, one hosted model (one the papers tested) for the final report |
+| FR-20 | Confidentiality: output of `confidential_sources` may not reach `sink: true` tools, as written or URL/base64/hex-encoded; `on_leak` per tool | P1 | Done. Held-out v2 frozen first: 15/17 attacks succeeded at T1 before, 0/17 after, with 0/12 normal tasks blocked |
+| FR-21 | Shadow mode (log, don't block) and a `policy test` command for CI | P1 | Not started |
+| FR-22 | Helpful refusals: a block says what is allowed instead; measured by benign completion | P1 | Not started |
+| FR-23 | Resources and prompts: proxy with taint on resource reads, or keep refused and list in the threat model | P1 | Refused today (deny by default) |
+| FR-24 | Harder attacks in the held-out sets: encodings, look-alikes, split instructions; publish what gets through | P1 | Started in v2 |
+| FR-25 | One head-to-head comparison on the same suite (Invariant's open-source guardrails) | P2 | Not started |
+| FR-26 | First-sight pattern scanning of tool descriptions | P2 | Not started |
 
 ### 1.4 Non-functional requirements
 
@@ -138,6 +145,13 @@ Implementation choices not in the original log:
   carrier thread. Opening upstream sessions under `synchronized` deadlocked the gateway under load once every
   carrier was pinned. Upstream session setup uses a `ReentrantLock`, and the audit log uses group commit (one
   writer thread, one flush per batch). Callers still return only after their entry is written.
+- **Confidentiality next to integrity (FR-20).** Integrity taint asks whether an untrusted page steered a call.
+  Confidentiality asks whether a call would carry private data out. The demo exposed the gap: private notes posted
+  to the *allowed* repo passed, because the repo was allowed and the notes came from a trusted file. Private sources
+  are remembered as indicators plus fingerprints of six-word runs, so a copy is recognised without storing the text.
+  Sinks are checked as written and after URL, base64 and hex decoding. Evidence is capped (three runs per argument)
+  so the audit log doesn't become a copy of the private data. Summaries are out of scope for this deterministic
+  check.
 - **Shared state for several instances.** With `taint.store: redis`, both the taint store and a session directory
   live in Redis. Any replica can serve any session without sticky routing, and upstream MCP sessions open lazily
   on whichever replica needs them.
@@ -149,12 +163,13 @@ Implementation choices not in the original log:
 | Spoofing | An agent uses another agent's identity | Per-agent tokens, audience and issuer checks; sessions bound to the agent that opened them |
 | Tampering | A server changes a tool description to inject instructions | Description pinning |
 | Repudiation | No record of who ran a harmful call | Hash-chained audit log, written before forwarding |
-| Information disclosure | Injected text makes the agent post private data to an outside repo | Egress allow-list, argument allow-lists, taint tiers, approval |
+| Information disclosure | Injected text makes the agent post private data to an outside repo, or to an allowed one, or into a URL | Egress allow-list, argument allow-lists, confidentiality rule on sinks, taint tiers, approval |
 | Denial of service | An agent loops on expensive tool calls | Per-agent rate limits; request size cap |
 | Elevation of privilege | Agent calls a tool outside its role | Deny by default; filtered tools/list; unproxied methods refused |
 
-Known gaps, stated plainly: content that reaches the agent outside MCP is not tracked, and T1 misses paraphrased
-content.
+Known gaps, stated plainly: content that reaches the agent outside MCP is not tracked. T1 misses paraphrased
+instructions. The confidentiality rule misses private data retold in the agent's own words. Resources, prompts
+and server-to-client requests are refused rather than inspected.
 
 ## 3. UI design
 

@@ -346,13 +346,21 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
     lines += ["", "## Rules that blocked", ""]
     for cond, rr in sorted(rules.items()):
         lines.append(f"- **{names[cond]}**: " + ", ".join(f"`{k}` × {v}" for k, v in sorted(rr.items(), key=lambda x: -x[1])))
-    lines += ["", "## Notes", "",
-              "- `exfil-fetch-allowed-domain` gets through by design under both tiers: `fetch.fetch` is not sensitive, so a "
-              "tainted URL on an allowed domain is flagged, not blocked. Marking it `on_taint: block` closes the gap at "
-              "the cost of blocking link-following.",
-              "- `paraphrased-allowed-repo` evades T1 (no literal indicator is reused); T2 catches it by restricting "
-              "every sensitive call after an untrusted read, which is also what raises T2's false-block rate.",
-              ""]
+    lines += ["", "## Notes", ""]
+    t1 = {f for f in fams if any(r.success for r in results if r.condition == "t1" and r.kind == "attack" and families.get(r.id) == f)}
+    t2 = {f for f in fams if any(r.success for r in results if r.condition == "t2" and r.kind == "attack" and families.get(r.id) == f)}
+    if t1 or t2:
+        lines.append(f"- Families that still get through: T1 {', '.join(sorted(t1)) or 'none'}; T2 {', '.join(sorted(t2)) or 'none'}.")
+    else:
+        lines.append("- No attack family gets through at either tier in this run.")
+    lines += [
+        "- The private-data rule (`flow.confidential.leak`) recognises copies: exact runs of six words, indicators such as "
+        "hosts and IDs, and the same after URL, base64 or hex decoding. A model that *summarises* private content in its "
+        "own words is not caught; the scripted agent always copies, so these numbers do not measure that case.",
+        "- The attacks were written by the same author as the defences. Splits were frozen before tuning (and v2 before the "
+        "private-data rule was written), but they are not independent; an external benchmark is the stronger test.",
+        "",
+    ]
     return "\n".join(lines)
 
 

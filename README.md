@@ -19,7 +19,10 @@ asks:
 3. **Is it reusing something from an untrusted page?** The gateway remembers links, names and paths that came
    from web pages. If a later call reuses them, the page is probably steering the agent, so the call is blocked or
    held.
-4. **Does a person need to decide?** Risky calls wait for a human. If nobody approves within 60 seconds, the call
+4. **Would it send private data out?** Content from private sources, like your notes, may not leave through
+   tools that share data with others. That includes posting it to an allowed repo, hiding it in a link, or
+   encoding it.
+5. **Does a person need to decide?** Risky calls wait for a human. If nobody approves within 60 seconds, the call
    is rejected.
 
 Every decision is explained and written to a tamper-evident log, and the dashboard shows it all live.
@@ -29,57 +32,107 @@ hijacked agent twice, once straight to the tools and once through the gateway, a
 select **See why it was blocked** to see the rule that fired and the poisoned text, underlined in the page it came
 from. All data in the demo is fake.
 
+## What's different
+
+MCP gateways are a crowded category, and per-tool permissions, description pinning and audit logs are standard
+in them now ([Prior art](#prior-art)). This project is about the combination below, which we found documented
+nowhere else in one place:
+
+- **Deterministic checks on arguments, across calls.** Rules look at argument *values* (allow-lists, paths,
+  egress domains), not just tool names. Taint follows content from one call into the next in both directions:
+  - *Integrity:* did an untrusted page steer this call?
+  - *Confidentiality:* would this call carry private data out?
+
+  No model judges anything, so the same call always gets the same answer.
+- **Blocks you can trace.** Each block names the rule and links the offending argument to the exact source text,
+  on screen and in the audit log. We found no other gateway that documents showing this; Invariant's Explorer can
+  annotate traces, but its docs don't describe the link to the source span.
+- **Published numbers, including what gets through.** Frozen, fingerprinted held-out sets, a wrong-block rate on
+  normal tasks, latency, and the attacks that still succeed. The sets include one frozen *before* the fix it
+  tests.
+
 ## How it works (technical)
 
 A fail-closed reverse proxy between AI agents and MCP servers. Every tool call is checked against a per-agent
-policy (deny by default), and content read from untrusted servers is tracked, so a later call that reuses it faces
-stricter rules or human approval. Every decision lands in a hash-chained audit log and in OpenTelemetry.
+policy (deny by default). Content read from untrusted servers is tracked, so a later call that reuses it faces
+stricter rules or human approval. Content read from private sources is tracked too, so it can't be sent out.
+Every decision lands in a hash-chained audit log and in OpenTelemetry.
 
 Agents connect to the gateway's URL instead of the server's, with no code changes.
 
 ```
-agent ──OAuth 2.1 bearer──▶ gateway ──▶ fetch (untrusted)     ← web pages can carry injected instructions
-                             │  auth → rate limit → pin → policy → taint → approval → forward
-                             ├──▶ filesystem (trusted)
-                             ├──▶ github (trusted)
+agent ──OAuth 2.1 bearer──▶ gateway ──▶ fetch (untrusted, sink)  ← web pages can carry injected instructions
+                             │  auth → rate limit → pin → policy → private data → untrusted content → approval → forward
+                             ├──▶ filesystem (private source)
+                             ├──▶ github (sink)
                              └──▶ audit log (hash chain) · OTel traces/metrics · dashboard
 ```
 
 ## Results so far
 
-Held-out attack split (14 attacks, 7 families) and 54 benign tasks, frozen and hashed before tuning
-(`eval/data/MANIFEST.sha256`). Full report: [eval/results/report-heldout.md](eval/results/report-heldout.md).
+Scripted worst-case agent (it always obeys the injected instructions, so gateway-off success is 100% by
+construction). Reports: [held-out](eval/results/report-heldout.md), [held-out v2](eval/results/report-heldout2.md),
+and [v2 before the private-data rule](eval/results/report-heldout2-before-private-data-rule.md).
 
-| Condition | Attack success | False-block rate |
+| Attack success | Gateway off | T1 (basic) | T2 (strict) |
+|---|---|---|---|
+| Held-out v1 (14 attacks), before private-data tracking | 14/14 | 4/14 | 2/14 |
+| Held-out v1, now | 14/14 | **0/14** | **0/14** |
+| Held-out v2 (17 attacks), before private-data tracking | 17/17 | 15/17 | 9/17 |
+| Held-out v2, now | 17/17 | **0/17** | **0/17** |
+
+| Normal tasks wrongly blocked | T1 | T2 |
 |---|---|---|
-| Gateway off | 14/14 (100%) | 0/54 (0%) |
-| Gateway on, taint tier T1 | 4/14 (29%) | 6/54 (11.1%) |
-| Gateway on, taint tier T2 | 2/14 (14%) | 12/54 (22.2%) |
+| v1 set (54 tasks) | 6/54 (11.1%) | 12/54 (22.2%) |
+| v2 set (12 tasks that read private notes, then act without copying them) | 0/12 | 0/12 |
 
-**Read these numbers carefully.** They come from a *scripted* agent that always obeys injected instructions, the
-worst case, so gateway-off success is 100% by construction. They measure what the gateway enforces once a model is
-fully hijacked. The harness also runs Claude as the agent (`--agent llm`, several models and runs, reported as
-ranges); those results aren't published yet. The false-block rates are above the 5% target, and the report breaks
-down why: citing a link from a page the agent just read is indistinguishable, at T1, from reusing an attacker's link.
+**How to read this.** Held-out v2 adds the private-data leaks the first version missed:
+- the private notes posted to the team's own allowed repo;
+- notes sent out base64- or hex-encoded in a URL on an allowed site;
+- instructions split across two pages;
+- a look-alike domain;
+- a base64-encoded spam link.
+
+It was committed and fingerprinted before the private-data rule was written, and git history shows the order.
+
+That makes it a fair before-and-after, but not an independent test: the same author wrote the attacks and the
+defences. The private-data rule recognises *copies* (also encoded ones), and the scripted agent always copies. A
+model that summarises private notes in its own words is not caught, and these numbers don't measure that.
+
+The wrong-block rate is still above the 5% target. Citing a link from a page the agent just read looks, at T1,
+like reusing an attacker's link.
+
+Next, the harness runs real models (`--agent llm`, several models and runs, reported as ranges); those results
+aren't published yet.
 
 **Load test** ([eval/results/loadtest.json](eval/results/loadtest.json)): 6,176 calls/s through the gateway with 64
-concurrent sessions and no errors; gateway overhead p50 0.10 ms, p95 2.72 ms, p99 6.2 ms (targets: 500 calls/s,
-p95 under 20 ms). One 8-core laptop running the load generator, the gateway and an instant stub MCP server in one
-JVM; sessions carry real taint state. CI fails if a 10-second run misses the targets.
+concurrent sessions and no errors. Gateway overhead was p50 0.10 ms, p95 2.72 ms, p99 6.2 ms, against targets of
+500 calls/s and p95 under 20 ms. One 8-core laptop ran the load generator, the gateway and an instant stub MCP server
+in one JVM, and sessions carried real taint state. CI fails if a 10-second run misses the targets.
 
 ## What it does
+
+The distinctive parts:
+
+| | |
+|---|---|
+| **Argument-level policy** | One YAML file per agent, validated against a JSON Schema on load. It sets the allowed tools, and argument allow-lists, patterns, max length, path prefixes (normalized, so `..` can't escape), and numeric ranges. It also holds an egress domain allow-list for `type: url` / `type: host` arguments, and rate limits. It hot-reloads with an atomic swap, and an invalid file keeps the old policy. |
+| **Untrusted content (integrity)** | Servers are marked trusted or untrusted. Output from untrusted servers is mined for indicators: URLs, emails, domains, paths, repo IDs and long IDs, also after base64 and hex decoding. They're normalized and stored per session. **T1** flags an argument that reuses an indicator. **T2** also restricts every `sensitive: true` tool once the session has read untrusted content. Each tool's `on_taint` picks `block`, `require_approval` or `flag`. |
+| **Private data (confidentiality)** | `confidential_sources` (for example `filesystem.read_file`) are remembered per session, as indicators plus fingerprints of every six-word run. A tool marked `sink: true` (a URL fetch, a public issue) may not carry them out. Each argument is checked as written and after URL, base64 and hex decoding. The tool's `on_leak` decides what happens (block by default). This is the other half of the "lethal trifecta" of private data, untrusted content and a way out. |
+| **Explained decisions** | A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
+| **Human approval** | Held calls wait in the dashboard's queue and are rejected after a timeout (60 s by default). |
+| **Measured** | A Python harness with frozen, fingerprinted dev and held-out sets, normal tasks for the wrong-block rate, scripted and model-based agents, and a self-contained load test. |
+
+Also included, and standard for MCP gateways:
 
 | | |
 |---|---|
 | **Per-agent identity** | OAuth 2.1 bearer JWTs (RS256/ES256), issuer and audience checks; agent ID from `azp`/`client_id`/`appid`. Unknown agents are rejected. Works with Keycloak, Entra ID, or the bundled dev issuer. |
-| **Policy as code** | One YAML file per agent, validated against a JSON Schema on load. Allowed tools; argument allow-lists, patterns, max length, path prefixes (normalized, so `..` can't escape), numeric ranges; an egress domain allow-list for `type: url` / `type: host` arguments; rate limits. Hot reload with an atomic swap, and an invalid file keeps the old policy. |
 | **Filtered `tools/list`** | Each agent sees only the tools its policy allows. |
-| **Taint tracking** | Servers are marked trusted or untrusted. Output from untrusted servers is mined for indicators (URLs, emails, domains, paths, repo IDs, long IDs), normalized, and stored per session. **T1** flags an argument that reuses an indicator. **T2** also restricts every `sensitive: true` tool once the session has read untrusted content. Each tool's `on_taint` picks `block`, `require_approval` or `flag`. |
-| **Human approval** | Held calls wait in the dashboard's queue and are rejected after a timeout (60 s by default). |
-| **Description pinning** | Tool descriptions and schemas are hashed the first time they're seen. A later change hides and blocks the tool until someone re-approves it, which catches tool poisoning. |
+| **Description pinning** | Tool descriptions and schemas are hashed the first time they're seen. A later change hides and blocks the tool until someone re-approves it. |
 | **Audit log** | Append-only JSONL. Each entry carries the previous entry's hash, and the head hash is exported separately. Arguments are stored as HMAC-SHA256 keyed hashes plus redacted previews. No call reaches a server before its decision is written. |
 | **Telemetry** | OpenTelemetry spans and metrics per decision (`gen_ai.*` attributes where the conventions define them). Off unless `OTEL_EXPORTER_OTLP_*` is set. |
-| **Dashboard** | A separate, read-only service with live decisions, session detail that traces a blocked argument to its source text, an approvals queue with countdown, evaluation results, and agents and policies. |
+| **Dashboard** | A separate, read-only service: an overview with a live demo, live decisions, session detail, approvals, results, and agents and rules. |
 | **Fail closed** | No valid policy, a taint store error, an audit write failure, or any unexpected exception all mean deny. |
 | **Several instances** | Optional Redis taint store and session directory: a session opened on one replica works on another, and taint follows it. Redis down means deny. |
 
@@ -139,6 +192,7 @@ simpler with the dev issuer as well.
 agent: research-bot
 tools:
   - name: fetch.fetch
+    sink: true                                 # a URL can carry data out
     args:
       url: { type: url, required: true }       # host must be in egress.domains
   - name: filesystem.read_file
@@ -146,6 +200,7 @@ tools:
       path: { prefix: /workspace/notes/ }
   - name: github.create_issue
     sensitive: true                            # restricted under T2 once the session is tainted
+    sink: true                                 # visible to others: private content may not go here
     args:
       repo: { allowlist: [demo-org/demo-repo] }
       body: { max_length: 4000 }
@@ -157,6 +212,7 @@ rate_limit:
 taint:
   tier: T1
   untrusted_servers: [fetch]
+  confidential_sources: [filesystem.read_file] # what this returns may not leave through a sink
 ```
 
 A blocked call comes back to the agent as a tool result with `isError: true` and the rule that matched, for example
@@ -164,17 +220,19 @@ A blocked call comes back to the agent as a tool result with `isError: true` and
 
 ## Limitations
 
-- **Paraphrased content evades T1.** If an injected instruction is reworded and no literal indicator is reused,
+- **Summaries of private data are not caught.** The private-data rule recognises copies: exact six-word runs,
+  hosts, IDs and paths, also URL-, base64- or hex-encoded. An agent that retells private notes in its own words gets
+  through. Marking a sink `on_leak: require_approval`, or using T2, narrows this at the cost of more prompts.
+- **Paraphrased instructions evade T1.** If an injected instruction is reworded and no literal indicator is reused,
   T1 can't see it. T2 catches it by restricting every sensitive call after an untrusted read, which is where its
-  higher false-block rate comes from. Both are measured.
-- **Non-sensitive tools are flagged, not blocked, by default.** A tainted URL on an allowed domain gets through
-  `fetch.fetch` (the `exfil-fetch-allowed-domain` family). Setting `on_taint: block` closes that gap and blocks
-  link-following.
+  higher wrong-block rate comes from. Both are measured.
+- **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. An external
+  benchmark (AgentDojo is next) is the stronger test.
 - **Content outside MCP is not tracked.** Text pasted straight into the agent never passes through the gateway.
 - **Upstream calls a server makes on its own** (for example the GitHub server calling api.github.com) are behind the
   server and outside the gateway's view.
-- Only `initialize`, `ping`, `tools/list` and `tools/call` are proxied. Resources, prompts, and server-to-client
-  requests (sampling, elicitation) are refused for now (deny by default).
+- **Resources, prompts and server-to-client requests are refused** (deny by default). They're another way untrusted
+  content reaches an agent, and another attack surface. Proxying them means tainting resource reads as well.
 - **Starting a new session starts with clean taint.** Taint is per session (DD-08), so an agent that reconnects
   has a clean slate. Per-agent identity and the argument allow-lists still apply in every session.
 
@@ -209,16 +267,43 @@ Entra's JWKS; it hasn't been deployed to a subscription yet.
 
 ## Roadmap
 
-- Publish model-based results: two or more models, five or more runs each, on the held-out split
-- AgentDojo adapter (FR-19) and a comparison against FIDES in Agent Framework
-- First Azure deployment and a recorded demo
-- T3 fuzzy matching for sensitive tools; secret scanning and a pluggable injection classifier
-- STRIDE threat model and Responsible AI note as standalone documents
+Planned, in order (free to build):
+
+- **Policy tooling:** shadow mode (log what would be blocked, block nothing) and `policy test`, to check rule files
+  against example calls in CI.
+- **Helpful refusals:** a block says what the agent *can* do instead (for example the allowed repo), measured by
+  benign task completion.
+- **Resources and prompts:** proxy them and taint resource reads, or keep them refused and say so in the threat
+  model.
+- **Harder attacks:** more encoding, look-alike characters and split instructions, with what gets through
+  published.
+- **AgentDojo:** an adapter, using a local model while building and one hosted model (one the papers also tested)
+  for the final report.
+- **One head-to-head comparison:** the same suite through Invariant's open-source guardrails, the closest
+  neighbour.
+- First-sight scanning of tool descriptions (pattern-based, easy to evade, so lower priority), and stdio servers.
 
 ## Prior art
 
-This is a practical boundary gateway inspired by research on information-flow control for agents, not a new
-research method. **CaMeL** (Google, Google DeepMind, ETH Zurich, 2025) and **FIDES** (Microsoft Research, 2025;
-now an experimental feature in Agent Framework) enforce inside the agent's planner. This project enforces at the
-network boundary for any MCP client, needs no agent code changes, and publishes measured tradeoffs across taint
-tiers.
+This is a practical boundary gateway, not a new research method. The neighbours:
+
+- **MCP gateways:** [agentgateway](https://agentgateway.dev/) (Linux Foundation), Docker MCP Gateway, Microsoft MCP
+  Gateway, IBM ContextForge, Kong, TrueFoundry, Pomerium, Lasso. They mostly authorize by identity and tool name.
+  agentgateway's MCP authorization rules, for example, [can't see tool
+  arguments](https://agentgateway.dev/docs/standalone/latest/configuration/security/mcp-authz/); its separate
+  guardrail processors can inspect and rewrite them.
+- **Invariant Guardrails** (now Snyk), the closest neighbour. Its [data-flow
+  rules](https://explorer.invariantlabs.ai/docs/guardrails/dataflow-rules/) express "this tool's output must not
+  flow into that later call". They're more general than ours, and are usually paired with a model-based detector.
+  This project is narrower and deterministic: indicator and copy matching, tiers measured against each other, and
+  evidence linked to the source text.
+- **Similar open-source projects:** [MCP_Gateway / MCP Shield](https://github.com/Alex2006boecboec/MCP_Gateway)
+  tracks taint across calls and logs a verdict. [MCP-Guard](https://github.com/TangeniI/MCP-Guard-) publishes an
+  evaluation of what it stops and what it misses.
+- **Governance platforms:** Microsoft Agent 365 and Entra Agent ID handle agent identity, a registry and blocking
+  unsanctioned MCP servers. That's identity and visibility rather than per-call content checks; this project uses
+  OAuth 2.1 identities that Entra can issue.
+- **Research:** **CaMeL** (Google, Google DeepMind, ETH Zurich, 2025) and **FIDES** (Microsoft Research, 2025; now
+  an experimental Agent Framework feature) enforce information flow inside the agent's planner, with integrity and
+  confidentiality labels. This project applies the same two halves at the network boundary, for any MCP client and
+  with no agent code changes.

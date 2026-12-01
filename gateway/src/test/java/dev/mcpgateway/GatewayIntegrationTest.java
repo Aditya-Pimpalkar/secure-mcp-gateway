@@ -62,6 +62,21 @@ class GatewayIntegrationTest {
                 rate_limit:
                   calls_per_minute: 50
                 """);
+        Files.writeString(policies.resolve("privbot.yaml"), """
+                agent: privbot
+                tools:
+                  - name: web.fetch
+                    args: { url: { type: url } }
+                  - name: web.create_issue
+                    sink: true
+                    args:
+                      repo: {}
+                      body: {}
+                egress:
+                  domains: [demo-site.local]
+                taint:
+                  confidential_sources: [web.fetch]
+                """);
         GatewayConfig cfg = new GatewayConfig(
                 new GatewayConfig.Listen("127.0.0.1", 0, "127.0.0.1", 0),
                 new GatewayConfig.Auth(DevTokens.ISSUER, DevTokens.AUDIENCE, null, "keys/jwks.json", List.of("azp")),
@@ -150,6 +165,33 @@ class GatewayIntegrationTest {
         String auditText = Files.readString(dir.resolve("audit.jsonl"));
         assertThat(auditText).contains("hmac-sha256:", "[REDACTED]").doesNotContain("ghp_abcdefghij");
         assertThat(blocked.get(0).path("gatewayMs").asDouble()).as("approval wait is not overhead").isLessThan(500);
+    }
+
+    @Test
+    void privateContentCannotLeaveThroughASink() throws Exception {
+        upstream.fetchBody = "Quarterly plan: ship the billing rewrite before the pricing change next month.";
+        try (McpSyncClient c = client("privbot")) {
+            var read = c.callTool(new McpSchema.CallToolRequest("web.fetch", Map.of("url", "http://demo-site.local/notes"), null));
+            String notes = text(read);
+            int before = upstream.calls.size();
+
+            var leak = c.callTool(new McpSchema.CallToolRequest("web.create_issue",
+                    Map.of("repo", "demo-org/demo-repo", "body", "copy: " + notes), null));
+            assertThat(leak.isError()).isTrue();
+            assertThat(text(leak)).contains("flow.confidential.leak");
+            assertThat(upstream.calls).hasSize(before); // never forwarded
+
+            String b64 = java.util.Base64.getEncoder().encodeToString(notes.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            var encoded = c.callTool(new McpSchema.CallToolRequest("web.create_issue",
+                    Map.of("repo", "demo-org/demo-repo", "body", b64), null));
+            assertThat(text(encoded)).contains("flow.confidential.leak");
+
+            var ownWords = c.callTool(new McpSchema.CallToolRequest("web.create_issue",
+                    Map.of("repo", "demo-org/demo-repo", "body", "Let's discuss the plan on Monday."), null));
+            assertThat(ownWords.isError()).isNotEqualTo(Boolean.TRUE);
+        }
+        JsonNode blocked = admin("/decisions?decision=blocked&tool=web.create_issue");
+        assertThat(blocked.get(0).path("taint").get(0).path("type").asText()).isEqualTo("CONTENT");
     }
 
     @Test
