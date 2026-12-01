@@ -249,7 +249,7 @@ async function viewApprovals() {
   async function load() {
     try {
       const rows = await api("/approvals");
-      $list.replaceChildren(rows.length ? rows.map(p => {
+      $list.replaceChildren(...(rows.length ? rows.map(p => {
         const reason = h("input", { type: "text", "aria-label": `Reason for ${p.id}`, placeholder: "reason (optional)" });
         const chip = h("span", { class: "chip", "data-expires": p.expiresAt, "data-id": p.id, role: "timer" });
         return h("section", { class: "panel", "aria-label": `Approval ${p.id}` },
@@ -263,7 +263,7 @@ async function viewApprovals() {
             h("button", { class: "primary", onclick: () => decide(p.id, "approve", reason.value) }, "Approve"),
             h("button", { class: "danger", onclick: () => decide(p.id, "reject", reason.value) }, "Reject"),
             h("a", { href: `#/session/${p.sessionId}` }, "View session")));
-      }) : h("p", { class: "empty panel" }, "Nothing waiting. Calls that need a human appear here."));
+      }) : [h("p", { class: "empty panel" }, "Nothing waiting. Calls that need a human appear here.")]));
       tick();
     } catch (e) { $list.replaceChildren(errorBox(e)); }
   }
@@ -345,11 +345,11 @@ async function viewAgents() {
       h("tr", {}, h("td", { class: "mono" }, a.agent),
         h("td", {}, a.tools.filter(t => t.allow !== false).map(t => h("div", { class: "mono" }, t.name, t.sensitive ? " (sensitive)" : ""))),
         h("td", {}, a.taint.tier), h("td", { class: "mono" }, (a.egress.domains || []).join(", ") || "none"),
-        h("td", { class: "num" }, a.rateLimit ? `${a.rateLimit.callsPerMinute}/min` : "none"),
+        h("td", { class: "num" }, a.rateLimit ? `${a.rateLimit.calls_per_minute}/min` : "none"),
         h("td", {}, cfg.policyRepoUrl ? h("a", { href: `${cfg.policyRepoUrl}/${a.source}` }, a.source) : h("code", {}, a.source), h("div", { class: "mono" }, a.version)))),
       "No policies loaded. Every call is denied until a valid policy is loaded."));
     $view.append(h("h2", {}, "MCP servers"), table(["Server", "Trust", "URL"], Object.entries(servers).map(([n, v]) =>
-      h("tr", {}, h("td", { class: "mono" }, n), h("td", {}, v.trust === "untrusted" ? badge("TAINTED") : "Trusted"), h("td", { class: "mono" }, v.url))), ""));
+      h("tr", {}, h("td", { class: "mono" }, n), h("td", {}, v.trust === "untrusted" ? "Untrusted (outputs are tracked)" : "Trusted"), h("td", { class: "mono" }, v.url))), ""));
     const drift = Object.values(pins.drifted || {});
     $view.append(h("h2", {}, "Tool description pins"),
       drift.length ? table(["Tool", "Pinned", "Now"], drift.map(d => h("tr", {}, h("td", { class: "mono" }, d.tool),
