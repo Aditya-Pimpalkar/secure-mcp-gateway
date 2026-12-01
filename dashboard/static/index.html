@@ -4,25 +4,32 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secure MCP Gateway</title>
-  <link rel="stylesheet" href="styles.css">
-  <script src="app.js" defer></script>
+  <meta name="description" content="A security checkpoint between AI agents and their tools: it blocks tool calls an agent was tricked into making, and shows why.">
+  <link rel="stylesheet" href="styles.css?v=3">
+  <script src="app.js?v=3" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
+  <header class="topbar">
+    <a class="brand" href="#/overview">
+      <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z" fill="currentColor" opacity=".15"/><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2"/><path d="m8.5 12 2.5 2.5 4.5-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Secure MCP Gateway</span>
+    </a>
+    <span class="tagline">Stops AI agents from being tricked into misusing their tools</span>
+    <span id="mode-pill" class="mode-pill" hidden></span>
+    <a id="repo-link" class="repo-link" href="https://github.com/Aditya-Pimpalkar/secure-mcp-gateway">Source on GitHub</a>
+  </header>
   <div class="layout">
     <nav class="sidebar" aria-label="Primary">
-      <div class="brand">
-        <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3z" fill="none" stroke="currentColor" stroke-width="2"/></svg>
-        <span>MCP Gateway</span>
-      </div>
       <ul>
-        <li><a href="#/live" data-nav="live">Live decisions</a></li>
-        <li><a href="#/sessions" data-nav="sessions">Sessions</a></li>
-        <li><a href="#/approvals" data-nav="approvals">Approvals <span class="count" id="approval-count" hidden></span></a></li>
-        <li><a href="#/eval" data-nav="eval">Evaluation</a></li>
-        <li><a href="#/agents" data-nav="agents">Agents and policies</a></li>
+        <li><a href="#/overview" data-nav="overview"><span class="nav-title">Overview</span><span class="nav-desc">What this is, and a live demo</span></a></li>
+        <li><a href="#/live" data-nav="live"><span class="nav-title">Live decisions</span><span class="nav-desc">Every tool call, as it happens</span></a></li>
+        <li><a href="#/approvals" data-nav="approvals"><span class="nav-title">Approvals <span class="count" id="approval-count" hidden></span></span><span class="nav-desc">Calls waiting for a human</span></a></li>
+        <li><a href="#/sessions" data-nav="sessions"><span class="nav-title">Sessions</span><span class="nav-desc">Which agents read untrusted content</span></a></li>
+        <li><a href="#/eval" data-nav="eval"><span class="nav-title">Results</span><span class="nav-desc">Does it work? Measured numbers</span></a></li>
+        <li><a href="#/agents" data-nav="agents"><span class="nav-title">Agents and rules</span><span class="nav-desc">Who is allowed to do what</span></a></li>
       </ul>
-      <p class="sidebar-note">Read-only. Policies change through Git pull requests.</p>
+      <p class="sidebar-note">Read-only by design: rules change through code review, not this screen.</p>
     </nav>
     <main id="main" tabindex="-1">
       <div id="view"></div>

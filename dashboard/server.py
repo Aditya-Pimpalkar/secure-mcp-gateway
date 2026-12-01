@@ -5,12 +5,20 @@ gateway, adding the admin token server-side so it never reaches the browser. The
 approval verdicts. Policies change through Git, not here.
 
   GATEWAY_ADMIN_URL=http://127.0.0.1:8081/admin GATEWAY_ADMIN_TOKEN=... python dashboard/server.py --port 8090
+
+Optional:
+  DASHBOARD_PUBLIC=1        public demo: visitors can look and run the demo, but cannot approve or reject calls
+  DEMO_AGENT_TOKEN(_FILE)   agent token for the "Run the demo" button (research-bot); no token, no button
+  DEMO_GATEWAY_URL          gateway MCP URL used by the demo (default http://127.0.0.1:8080/mcp)
+  DEMO_DIRECT_SERVERS       fetch=URL,filesystem=URL,github=URL for the gateway-off half of the demo
+  REPO_URL                  link to the source repository shown in the UI
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 import os
 import re
 import urllib.error
@@ -24,6 +32,23 @@ RESULTS = Path(os.environ.get("EVAL_RESULTS_DIR", HERE.parent / "eval" / "result
 ADMIN_URL = os.environ.get("GATEWAY_ADMIN_URL", "http://127.0.0.1:8081/admin").rstrip("/")
 ADMIN_TOKEN = os.environ.get("GATEWAY_ADMIN_TOKEN", "")
 POLICY_REPO_URL = os.environ.get("POLICY_REPO_URL", "")
+REPO_URL = os.environ.get("REPO_URL", "https://github.com/Aditya-Pimpalkar/secure-mcp-gateway")
+PUBLIC = os.environ.get("DASHBOARD_PUBLIC") == "1"
+DEMO_GATEWAY_URL = os.environ.get("DEMO_GATEWAY_URL", "http://127.0.0.1:8080/mcp")
+DEMO_DIRECT = dict(kv.split("=", 1) for kv in os.environ.get(
+    "DEMO_DIRECT_SERVERS",
+    "fetch=http://127.0.0.1:9101/mcp,filesystem=http://127.0.0.1:9102/mcp,github=http://127.0.0.1:9103/mcp").split(",") if "=" in kv)
+
+
+def demo_token() -> str:
+    tok = os.environ.get("DEMO_AGENT_TOKEN", "").strip()
+    path = os.environ.get("DEMO_AGENT_TOKEN_FILE", "")
+    if not tok and path:
+        try:
+            tok = Path(path).read_text(encoding="utf-8").strip()
+        except OSError:
+            tok = ""
+    return tok
 
 GET_ROUTES = [r"^/stats$", r"^/decisions$", r"^/sessions$", r"^/sessions/[A-Za-z0-9_]+$", r"^/approvals$",
               r"^/agents$", r"^/servers$", r"^/pins$"]
@@ -78,7 +103,8 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         path, _, query = self.path.partition("?")
         if path == "/api/config":
-            return self._json(200, {"policyRepoUrl": POLICY_REPO_URL})
+            return self._json(200, {"policyRepoUrl": POLICY_REPO_URL, "repoUrl": REPO_URL, "public": PUBLIC,
+                                    "demoEnabled": bool(demo_token())})
         if path == "/api/eval":
             reports = []
             for p in sorted(RESULTS.glob("report-*.json")):
@@ -98,11 +124,26 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.partition("?")[0]
+        if self.headers.get("X-Requested-With") != "dashboard":  # simple CSRF guard
+            return self._json(403, {"error": "missing X-Requested-With"})
+        if path == "/api/demo/run":
+            tok = demo_token()
+            if not tok:
+                return self._json(404, {"error": "demo is not configured on this deployment"})
+            sys.path.insert(0, str(HERE))
+            import demo  # noqa: E402  (stdlib only)
+            github = DEMO_DIRECT.get("github", "")
+            state = github[: -len("/mcp")] if github.endswith("/mcp") else None
+            try:
+                result = demo.run(DEMO_GATEWAY_URL, tok, DEMO_DIRECT, state)
+            except Exception as e:  # servers down, token expired, ...
+                return self._json(502, {"error": f"demo failed: {e.__class__.__name__}: {e}"})
+            return self._json(429 if "retryAfter" in result else 200, result)
+        if PUBLIC:
+            return self._json(403, {"error": "this is a public demo: approvals are view-only"})
         sub = path[4:] if path.startswith("/api/") else ""
         if not any(re.match(rx, sub) for rx in POST_ROUTES):
             return self._json(404, {"error": "not found"})
-        if self.headers.get("X-Requested-With") != "dashboard":  # simple CSRF guard
-            return self._json(403, {"error": "missing X-Requested-With"})
         length = min(int(self.headers.get("Content-Length") or 0), 16 * 1024)
         body = self.rfile.read(length) if length else b"{}"
         return self._proxy("POST", sub, "", body)

@@ -18,6 +18,9 @@ for s in fetch:9101 filesystem:9102 github:9103; do
   "$PY" servers/demo_servers.py "${s%%:*}" --port "${s##*:}" > "data/${s%%:*}.log" 2>&1 & pids+=($!)
 done
 java -jar gateway/target/gateway.jar config/gateway.yaml > data/gateway.log 2>&1 & pids+=($!)
+# token for the dashboard's "Run the demo" button (dev issuer, research-bot)
+export DEMO_AGENT_TOKEN
+DEMO_AGENT_TOKEN=$(java -cp gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens mint config/dev-keys research-bot 1440)
 "$PY" dashboard/server.py --port 8090 > data/dashboard.log 2>&1 & pids+=($!)
 trap 'kill "${pids[@]}" 2>/dev/null' EXIT INT TERM
 

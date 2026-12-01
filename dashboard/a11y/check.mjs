@@ -4,7 +4,7 @@ import { chromium } from "playwright";
 import { AxeBuilder } from "@axe-core/playwright";
 
 const base = (process.env.DASHBOARD_URL || "http://127.0.0.1:8090").replace(/\/$/, "");
-const routes = ["#/live", "#/sessions", "#/approvals", "#/eval", "#/agents"];
+const routes = ["#/overview", "#/live", "#/sessions", "#/approvals", "#/eval", "#/agents"];
 const tags = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 const browser = await chromium.launch();

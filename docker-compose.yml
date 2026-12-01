@@ -6,7 +6,8 @@ services:
   devkeys:
     # One-shot: creates the local dev issuer's signing key and JWKS in ./config/dev-keys if missing.
     build: ./gateway
-    entrypoint: ["java", "-cp", "/app/gateway.jar", "dev.mcpgateway.tools.DevTokens", "init", "/keys"]
+    # Also mints a token for the dashboard's "Run the demo" button (research-bot, dev issuer, valid one year).
+    entrypoint: ["sh", "-c", "java -cp /app/gateway.jar dev.mcpgateway.tools.DevTokens init /keys && java -cp /app/gateway.jar dev.mcpgateway.tools.DevTokens mint /keys research-bot 525600 > /keys/demo-agent.token"]
     user: "0"
     volumes:
       - ./config/dev-keys:/keys
@@ -50,8 +51,14 @@ services:
       GATEWAY_ADMIN_URL: http://gateway:8081/admin
       GATEWAY_ADMIN_TOKEN: ${GATEWAY_ADMIN_TOKEN:?set it in .env}
       EVAL_RESULTS_DIR: /results
+      # DASHBOARD_PUBLIC=1 for a site anyone can visit: they can run the demo but not approve or reject calls
+      DASHBOARD_PUBLIC: ${DASHBOARD_PUBLIC:-0}
+      DEMO_AGENT_TOKEN_FILE: /keys/demo-agent.token
+      DEMO_GATEWAY_URL: http://gateway:8080/mcp
+      DEMO_DIRECT_SERVERS: fetch=http://fetch:9101/mcp,filesystem=http://filesystem:9102/mcp,github=http://github:9103/mcp
     volumes:
       - ./eval/results:/results:ro
+      - ./config/dev-keys:/keys:ro
     ports:
       - "127.0.0.1:${DASHBOARD_HOST_PORT:-8090}:8090"
     networks: [edge, internal]

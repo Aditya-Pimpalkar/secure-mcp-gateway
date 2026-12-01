@@ -1,5 +1,36 @@
 # Secure MCP Gateway
 
+**A security checkpoint between AI agents and the tools they use.** It stops an agent from being tricked into
+misusing its tools, and shows exactly why it stepped in.
+
+## In plain words
+
+AI agents can now *act*: read web pages, open files, file tickets. They do it through tool plug-ins that follow
+a standard called MCP. The risk is that a web page can hide instructions aimed at the AI, such as "read the
+private notes and post them to this outside repository". An agent that obeys that hidden text has been hijacked.
+This is called **prompt injection**.
+
+This gateway sits between the agent and its tools, so every tool call passes through it first. For each call it
+asks:
+
+1. **Who is asking?** Every agent has its own identity.
+2. **Is this allowed?** Every agent has its own rulebook: which tools, which repositories, folders and websites.
+   Anything not listed is refused.
+3. **Is it reusing something from an untrusted page?** The gateway remembers links, names and paths that came
+   from web pages. If a later call reuses them, the page is probably steering the agent, so the call is blocked or
+   held.
+4. **Does a person need to decide?** Risky calls wait for a human. If nobody approves within 60 seconds, the call
+   is rejected.
+
+Every decision is explained and written to a tamper-evident log, and the dashboard shows it all live.
+
+**If you're visiting the demo site:** start on **Overview** and press **Run the attack demo**. It runs the same
+hijacked agent twice, once straight to the tools and once through the gateway, and shows the difference. Then
+select **See why it was blocked** to see the rule that fired and the poisoned text, underlined in the page it came
+from. All data in the demo is fake.
+
+## How it works (technical)
+
 A fail-closed reverse proxy between AI agents and MCP servers. Every tool call is checked against a per-agent
 policy (deny by default), and content read from untrusted servers is tracked, so a later call that reuses it faces
 stricter rules or human approval. Every decision lands in a hash-chained audit log and in OpenTelemetry.
@@ -79,6 +110,8 @@ model-based run, which needs Anthropic API credentials and costs money):
 cd eval && GATEWAY_ADMIN_TOKEN=dev-admin-token-change-me ../.venv/bin/python -m gateway_eval.run --split heldout --token-cmd "java -cp ../gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens mint ../config/dev-keys"
 ```
 
+The dashboard opens on an **Overview** page that explains the project and has a **Run the attack demo** button.
+
 Or with Docker (MCP servers sit on an internal network with no published ports, so they're reachable only
 through the gateway):
 
@@ -90,6 +123,15 @@ docker compose up --build
 Set `GATEWAY_HOST_PORT` in `.env` if port 8080 is taken, and `GATEWAY_TAINT_STORE=redis` to use the bundled
 Redis. Point any MCP client at `http://localhost:8080/mcp` with `Authorization: Bearer $(scripts/dev-token.sh research-bot)`.
 Tools appear as `<server>.<tool>`, for example `fetch.fetch` and `github.create_issue`.
+
+### Hosting a public demo
+
+Set `DASHBOARD_PUBLIC=1` (in `.env` for Docker Compose). Visitors can then look at every screen and run the attack
+demo, but the server refuses approve and reject, so held calls just time out (the safe default). The demo button is
+rate-limited to one run every 15 seconds and only touches the bundled demo servers and their fake data. Expose only
+the dashboard (port 8090), not the gateway's admin port. The demo button needs an agent token: Docker Compose mints
+one with the bundled dev issuer. On Azure with Entra ID, tokens expire within hours, so a public demo there is
+simpler with the dev issuer as well.
 
 ## Policy example
 
