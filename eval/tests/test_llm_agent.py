@@ -77,7 +77,7 @@ def test_refusal_and_turn_cap():
 
 
 def test_every_dataset_case_has_a_task():
-    for name in ["attacks_dev.jsonl", "attacks_heldout.jsonl", "benign.jsonl"]:
+    for name in ["attacks_dev.jsonl", "attacks_heldout.jsonl", "benign.jsonl", "attacks_heldout2.jsonl", "benign2.jsonl"]:
         for line in (DATA / name).read_text().splitlines():
             case = json.loads(line)
             assert task_for(case, "http://demo-site.local/eval/" + case["id"]).strip()
