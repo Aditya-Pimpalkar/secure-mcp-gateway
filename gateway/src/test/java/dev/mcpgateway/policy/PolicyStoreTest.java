@@ -68,4 +68,36 @@ class PolicyStoreTest {
         PolicyStore s = PolicyStore.of(Map.of());
         assertThat(s.forAgent("x")).isEmpty();
     }
+
+    @Test
+    void playgroundWritesNewAndExistingPoliciesAndRollsBackBadOnes() throws Exception {
+        Files.writeString(dir.resolve("a.yaml"), "# team a\nagent: a\ntools:\n  - name: s.t\n");
+        PolicyStore store = new PolicyStore(dir);
+        assertThat(store.reload()).isTrue();
+        assertThat(store.editable()).isTrue();
+        assertThat(store.sourceText("a")).hasValueSatisfying(t -> assertThat(t).contains("# team a"));
+        assertThat(store.sourceText("nobody")).isEmpty();
+
+        // existing agent: same file is replaced
+        assertThat(store.write("agent: a\ntools:\n  - name: s.t\n  - name: s.u\n")).isEmpty();
+        assertThat(store.forAgent("a").orElseThrow().tools()).hasSize(2);
+        assertThat(Files.readString(dir.resolve("a.yaml"))).contains("s.u");
+
+        // new agent: new file
+        assertThat(store.write("agent: b\ntools: []\n")).isEmpty();
+        assertThat(Files.exists(dir.resolve("b.yaml"))).isTrue();
+        assertThat(store.forAgent("b")).isPresent();
+
+        // invalid text never reaches the disk
+        assertThat(store.write("agent: a\ntools:\n  - name: broken\n")).isNotEmpty();
+        assertThat(store.forAgent("a").orElseThrow().tools()).hasSize(2);
+
+        // a file name taken by another agent's policy is refused
+        Files.writeString(dir.resolve("c.yaml"), "agent: other\ntools: []\n");
+        assertThat(store.reload()).isTrue();
+        assertThat(store.write("agent: c\ntools: []\n")).anyMatch(e -> e.contains("already exists"));
+
+        assertThat(PolicyStore.of(Map.of()).write("agent: x\ntools: []\n")).isNotEmpty();
+        assertThat(PolicyStore.of(Map.of()).editable()).isFalse();
+    }
 }

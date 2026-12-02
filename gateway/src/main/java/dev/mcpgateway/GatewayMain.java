@@ -189,7 +189,8 @@ public final class GatewayMain {
         if (adminToken != null && adminToken.length() >= 16) {
             admin = HttpServer.create(new InetSocketAddress(l.adminHost() == null ? "127.0.0.1" : l.adminHost(), resolvePort(l.adminPort())), 64);
             useThreads(admin);
-            admin.createContext("/admin", new AdminApi(json, feed, approvals, policies, sessions, taint, pins, audit, gateway, adminToken));
+            admin.createContext("/admin", new AdminApi(json, feed, approvals, policies, sessions, taint, pins, audit, gateway, adminToken,
+                "1".equals(env.get("GATEWAY_POLICY_EDITS"))));
             admin.start();
         } else {
             log.warn("{} not set (or shorter than 16 chars): admin API and dashboard disabled", adminTokenEnv);

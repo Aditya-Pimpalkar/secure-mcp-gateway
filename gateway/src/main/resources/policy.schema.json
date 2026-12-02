@@ -38,6 +38,8 @@
         "confidential_sources": { "type": "array", "items": { "type": "string" } }
       }
     },
+    "mode": { "enum": ["enforce", "shadow"] },
+    "refusals": { "enum": ["helpful", "minimal"] },
     "approval": {
       "type": "object",
       "additionalProperties": false,

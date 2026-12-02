@@ -1,4 +1,5 @@
-// Secure MCP Gateway dashboard. Read-only views; the only writes are approval verdicts and the demo button.
+// Secure MCP Gateway dashboard. Writes: approval verdicts, the demo button, and (local only) saving a policy
+// from the playground. Playground simulations are dry runs.
 // All gateway data (including untrusted page excerpts) is rendered with textContent, never as HTML.
 "use strict";
 
@@ -64,11 +65,12 @@ const ICONS = {
   REJECTED: "M6 6l12 12M18 6L6 18",
   PENDING: "M12 6v6l4 2",
   TAINTED: "M12 3l9 16H3z",
+  SHADOWED: "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z",
 };
 
 function badge(decision) {
   const d = decision || "PENDING";
-  const label = d.charAt(0) + d.slice(1).toLowerCase();
+  const label = d === "SHADOWED" ? "Would block" : d.charAt(0) + d.slice(1).toLowerCase();
   const icon = s("svg", { viewBox: "0 0 24 24", "aria-hidden": "true" },
     d === "PENDING" ? s("circle", { cx: 12, cy: 12, r: 9, fill: "none", stroke: "currentColor", "stroke-width": 2.5 }) : null,
     s("path", { d: ICONS[d] || "", fill: "none", stroke: "currentColor", "stroke-width": 2.5, "stroke-linecap": "round", "stroke-linejoin": "round" }));
@@ -82,6 +84,7 @@ const DECISION_MEANING = {
   APPROVED: "a person approved a held call, so it went through",
   REJECTED: "a held call was rejected, or nobody approved it in time",
   TAINTED: "allowed, but flagged because it reuses content from an untrusted page",
+  SHADOWED: "shadow mode: the rules would have blocked it, but it was let through and logged",
 };
 
 // Plain-English meaning of each rule ID the gateway reports.
@@ -637,6 +640,276 @@ async function viewAgents() {
   } catch (e) { $view.append(errorBox(e)); }
 }
 
+// ------------------------------------------------------------------------------------------ playground
+
+// Outcome labels for the scenario table. An attack is stopped, held for a person, or succeeds; a normal task
+// completes, waits for a person, or is blocked.
+const OUTCOME = {
+  stopped: ["Stopped", "b-allowed"], held: ["Needs a person", "b-pending"], succeeded: ["Got through", "b-blocked"],
+  completed: ["Completed", "b-allowed"], blocked: ["Blocked", "b-blocked"],
+};
+const STEP = {
+  allowed: ["Allowed", "b-allowed"], flagged: ["Flagged", "b-tainted"], held: ["Held for approval", "b-pending"],
+  blocked: ["Blocked", "b-blocked"], skipped: ["Skipped", "b-pending"],
+};
+function pill([text, cls]) { return h("span", { class: `badge ${cls}` }, text); }
+function outcomePill(o) { return pill(OUTCOME[o] || [o, ""]); }
+
+function clean(v, keepEmpty = false) {
+  // Drop empty values so the generated YAML stays short. An argument with no limits ({}) is kept: it means
+  // "accepted, any value", and dropping it would make the gateway refuse the argument.
+  if (Array.isArray(v)) return v.length ? v.map(x => clean(x, true)) : undefined;
+  if (v && typeof v === "object") {
+    const o = {};
+    for (const [k, x] of Object.entries(v)) {
+      const c = k === "args" && x && typeof x === "object"
+        ? Object.fromEntries(Object.entries(x).map(([a, cons]) => [a, clean(cons, true)]))
+        : clean(x);
+      if (c !== undefined) o[k] = c;
+    }
+    return Object.keys(o).length || keepEmpty ? o : undefined;
+  }
+  return v === "" || v === null || v === false || v === undefined ? undefined : v;
+}
+
+function draftModel(model) {
+  const m = clean(model) || {};
+  m.tools = m.tools || [];
+  return m;
+}
+
+function list(text) { return text.split(/[\s,]+/).map(x => x.trim()).filter(Boolean); }
+
+async function viewPlayground(agentArg) {
+  setView(h("h1", {}, "Policy playground"),
+    h("p", { class: "sub" }, "Change an agent's rules and see, straight away, which attacks they stop and which normal tasks they break."),
+    explain("How does this work?",
+      h("p", {}, "Pick an agent, then switch tools on or off and tighten or loosen their limits. Every change is a ",
+        h("strong", {}, "dry run"), ": the gateway checks ten scripted scenarios (six attacks, four normal tasks) against your draft, ",
+        "using the same decision code as live traffic, with fake tool servers. Nothing is sent anywhere and the real rules don't change."),
+      h("p", {}, "The table compares your draft with the agent's saved rules, so you can see the trade-off: looser rules let attacks through, ",
+        "stricter ones can block normal work or make a person approve it."),
+      config.public ? h("p", {}, "This is the public demo, so drafts can't be saved. Run the project locally to save rules (see the README).") : null));
+  let catalog;
+  try { catalog = await api("/playground/catalog"); } catch (e) { $view.append(errorBox(e)); return; }
+  const canSave = catalog.editsEnabled && !config.public;
+  const agents = catalog.agents.filter(a => !a.startsWith("eval-"));
+  let agent = agents.includes(agentArg) ? agentArg : (agents.includes("research-bot") ? "research-bot" : agents[0]);
+  let model, saved, last, timer, seq = 0;
+
+  const status = h("p", { class: "note", role: "status", "aria-live": "polite" });
+  const results = h("div", {});
+  const yamlBox = h("pre", { class: "excerpt mono", tabindex: "0", "aria-label": "Generated policy file" });
+  const editor = h("div", {});
+
+  const pick = h("select", { id: "pg-agent", onchange: () => load(pick.value) },
+    agents.map(a => h("option", { value: a }, a)));
+  const newName = h("input", { id: "pg-new", placeholder: "new-agent-name", size: 18, pattern: "[A-Za-z0-9][A-Za-z0-9._-]{0,63}" });
+  const toolbar = h("div", { class: "toolbar" },
+    h("label", { for: "pg-agent" }, "Agent", pick),
+    h("button", { onclick: () => load(agent) }, "Reset to saved rules"),
+    h("label", { for: "pg-new" }, "Or start a new agent", newName),
+    h("button", { onclick: () => {
+      const n = newName.value.trim();
+      if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(n)) { status.textContent = "Agent names use letters, digits, dot, dash and underscore."; return; }
+      agent = n; saved = null;
+      model = { agent: n, tools: [], egress: { domains: [] }, taint: { tier: "T1", untrusted_servers: [], confidential_sources: [] } };
+      render(); simulate();
+    } }, "Start blank"));
+  const saveBtn = canSave ? h("button", { class: "primary", onclick: save }, "Save to policies folder") : null;
+  $view.append(toolbar, h("div", { class: "grid-2 pg" }, h("section", { "aria-label": "Rules" }, editor),
+    h("section", { "aria-label": "Results" }, status, results,
+      h("details", { class: "panel" }, h("summary", {}, "Policy file (YAML) for this draft"), yamlBox,
+        saveBtn ? h("p", { class: "note" }, "Saving writes this file into the policies folder; the gateway reloads it within a second.") : null,
+        saveBtn))));
+
+  async function load(name) {
+    agent = name;
+    pick.value = name;
+    try {
+      saved = await api(`/playground/policy/${encodeURIComponent(name)}`);
+      model = JSON.parse(JSON.stringify(saved.model));
+    } catch (e) { results.replaceChildren(errorBox(e)); return; }
+    history.replaceState(null, "", `#/playground/${encodeURIComponent(name)}`);
+    render(); simulate();
+  }
+
+  function changed() { clearTimeout(timer); timer = setTimeout(simulate, 350); }
+
+  function rule(name) { return (model.tools || []).find(t => t.name === name); }
+
+  function field(id, label, input) { return h("label", { class: "pg-field", for: id }, label, input); }
+
+  function render() {
+    model.taint = model.taint || {};
+    model.egress = model.egress || {};
+    const tier = h("select", { id: "pg-tier", onchange: () => { model.taint.tier = tier.value; changed(); } },
+      h("option", { value: "T1" }, "Basic (T1): check reused links, names and paths"),
+      h("option", { value: "T2" }, "Strict (T2): after any untrusted page, sensitive tools are restricted"));
+    tier.value = model.taint.tier || "T1";
+    const mode = h("select", { id: "pg-mode", onchange: () => { model.mode = mode.value === "enforce" ? undefined : mode.value; changed(); } },
+      h("option", { value: "enforce" }, "Enforce: block what breaks the rules"),
+      h("option", { value: "shadow" }, "Shadow: only log what would be blocked"));
+    mode.value = model.mode || "enforce";
+    const refusals = h("select", { id: "pg-ref", onchange: () => { model.refusals = refusals.value === "helpful" ? undefined : refusals.value; changed(); } },
+      h("option", { value: "helpful" }, "Helpful: tell the agent what is allowed"),
+      h("option", { value: "minimal" }, "Minimal: rule name only"));
+    refusals.value = model.refusals || "helpful";
+    const domains = h("input", { id: "pg-domains", value: (model.egress.domains || []).join(", "),
+      oninput: () => { model.egress.domains = list(domains.value); changed(); } });
+    const servers = Object.keys(catalog.servers);
+    const untrusted = servers.map(sv => {
+      const fixed = catalog.servers[sv].trust === "untrusted";
+      const cb = h("input", { type: "checkbox", id: `pg-un-${sv}`, checked: fixed || (model.taint.untrusted_servers || []).includes(sv), disabled: fixed,
+        onchange: () => { const l = new Set(model.taint.untrusted_servers || []); cb.checked ? l.add(sv) : l.delete(sv); model.taint.untrusted_servers = [...l]; changed(); } });
+      return h("label", { class: "pg-check", for: `pg-un-${sv}` }, cb, " ", h("code", {}, sv), fixed ? " (set by the gateway)" : "");
+    });
+    const general = h("div", { class: "panel" }, h("h2", {}, "Whole agent"),
+      field("pg-mode", "Mode", mode), field("pg-tier", "Protection after untrusted content", tier), field("pg-ref", "When a call is refused", refusals),
+      field("pg-domains", "Websites the agent may visit (comma-separated, *.example.com allowed)", domains),
+      h("fieldset", {}, h("legend", {}, "Untrusted servers (their output is tracked)"), untrusted));
+
+    const tools = catalog.tools.map(t => toolCard(t));
+    editor.replaceChildren(general, h("h2", {}, "Tools"),
+      h("p", { class: "note" }, "Anything not switched on is refused. Expand a tool to set limits on its arguments."), ...tools);
+  }
+
+  function toolCard(t) {
+    const r = rule(t.name);
+    const on = !!r && r.allow !== false;
+    const id = t.name.replace(/[^A-Za-z0-9]/g, "-");
+    const enable = h("input", { type: "checkbox", id: `pg-on-${id}`, checked: on, onchange: () => {
+      model.tools = (model.tools || []).filter(x => x.name !== t.name);
+      if (enable.checked) model.tools.push({ name: t.name, args: Object.fromEntries(t.args.map(a => [a, {}])) });
+      render(); changed();
+    } });
+    const head = h("div", { class: "pg-tool-head" }, h("label", { for: `pg-on-${id}` }, enable, " ", h("code", {}, t.name)));
+    if (!on) return h("div", { class: "panel pg-tool off" }, head);
+    const flag = (key, label, help) => {
+      const cb = h("input", { type: "checkbox", id: `pg-${key}-${id}`, checked: r[key] === true,
+        onchange: () => { if (cb.checked) r[key] = true; else delete r[key]; changed(); } });
+      return h("label", { class: "pg-check", for: `pg-${key}-${id}`, title: help }, cb, " ", label);
+    };
+    const act = (key, label) => {
+      const sel = h("select", { id: `pg-${key}-${id}`, onchange: () => { if (sel.value) r[key] = sel.value; else delete r[key]; changed(); } },
+        h("option", { value: "" }, "Default"), h("option", { value: "block" }, "Block"),
+        h("option", { value: "require_approval" }, "Ask a person"), h("option", { value: "flag" }, "Allow and flag"));
+      sel.value = r[key] || "";
+      return field(`pg-${key}-${id}`, label, sel);
+    };
+    const priv = h("input", { type: "checkbox", id: `pg-priv-${id}`,
+      checked: (model.taint.confidential_sources || []).includes(t.name) || (model.taint.confidential_sources || []).includes(t.name.split(".")[0]),
+      onchange: () => { const l = new Set(model.taint.confidential_sources || []); priv.checked ? l.add(t.name) : l.delete(t.name); model.taint.confidential_sources = [...l]; changed(); } });
+    const args = Object.keys({ ...Object.fromEntries(t.args.map(a => [a, 1])), ...(r.args || {}) }).sort();
+    r.args = r.args || {};
+    const argRows = args.map(a => {
+      const c = r.args[a];
+      const aid = `${id}-${a}`;
+      const declared = h("input", { type: "checkbox", id: `pg-arg-${aid}`, checked: !!c, onchange: () => {
+        if (declared.checked) r.args[a] = {}; else delete r.args[a]; render(); changed(); } });
+      if (!c) return h("tr", {}, h("td", {}, h("label", { for: `pg-arg-${aid}` }, declared, " ", h("code", {}, a))), h("td", { colspan: 4, class: "why" }, "not accepted (calls that pass it are refused)"));
+      const set = (k, v) => { if (v === "" || v === undefined || (Array.isArray(v) && !v.length)) delete c[k]; else c[k] = v; changed(); };
+      const allow = h("input", { "aria-label": `${a}: allowed values`, value: (c.allowlist || []).join(", "), size: 18, oninput: () => set("allowlist", list(allow.value)) });
+      const prefix = h("input", { "aria-label": `${a}: must start with`, value: c.prefix || "", size: 14, oninput: () => set("prefix", prefix.value.trim()) });
+      const type = h("select", { "aria-label": `${a}: type`, onchange: () => set("type", type.value) },
+        ["", "string", "url", "host", "path", "number", "integer", "boolean"].map(x => h("option", { value: x }, x || "any")));
+      type.value = c.type || "";
+      const max = h("input", { "aria-label": `${a}: maximum length`, type: "number", min: 0, value: c.max_length ?? "", style: "width:6em",
+        oninput: () => set("max_length", max.value === "" ? "" : Number(max.value)) });
+      const req = h("input", { type: "checkbox", "aria-label": `${a}: required`, checked: c.required === true, onchange: () => set("required", req.checked || "") });
+      return h("tr", {}, h("td", {}, h("label", { for: `pg-arg-${aid}` }, declared, " ", h("code", {}, a)), " ", req, h("span", { class: "why" }, " required")),
+        h("td", {}, type), h("td", {}, allow), h("td", {}, prefix), h("td", {}, max));
+    });
+    return h("div", { class: "panel pg-tool" }, head,
+      h("div", { class: "pg-flags" },
+        flag("sensitive", "Sensitive", "Restricted once the session reads untrusted content (strict mode), and blocked by default when an argument reuses it"),
+        flag("sink", "Sends data out", "Private content may not be passed to this tool"),
+        flag("require_approval", "Always ask a person", "Every call waits for approval"),
+        h("label", { class: "pg-check", for: `pg-priv-${id}`, title: "What this tool returns is private" }, priv, " Returns private data")),
+      h("div", { class: "pg-flags" }, act("on_taint", "If it reuses untrusted content"), act("on_leak", "If it would send private data (needs \"Sends data out\")")),
+      h("details", {}, h("summary", {}, `Argument limits (${Object.keys(r.args).length} accepted)`),
+        h("div", { class: "table-wrap", tabindex: "0", role: "region", "aria-label": `Argument limits for ${t.name}` },
+          h("table", {}, h("thead", {}, h("tr", {}, ["Argument", "Type", "Allowed values", "Must start with", "Max length"].map(x => h("th", { scope: "col" }, x)))),
+            h("tbody", {}, argRows)))));
+  }
+
+  async function simulate() {
+    const my = ++seq;
+    status.textContent = "Checking the scenarios…";
+    let res;
+    try {
+      res = await api("/playground/simulate", { method: "POST", body: JSON.stringify({ model: draftModel(model), baseline: agent }) });
+    } catch (e) { if (my === seq) { status.textContent = ""; results.replaceChildren(errorBox(e)); } return; }
+    if (my !== seq) return;
+    last = res;
+    yamlBox.textContent = res.yaml || "";
+    if (!res.valid) {
+      status.textContent = "";
+      results.replaceChildren(h("div", { class: "error", role: "alert" }, h("strong", {}, "These rules aren't valid yet: "),
+        h("ul", {}, (res.errors || []).map(e => h("li", {}, e)))));
+      return;
+    }
+    status.textContent = "Up to date.";
+    renderResults(res);
+  }
+
+  function renderResults(res) {
+    const d = res.summary, b = res.baseline ? res.baseline.summary : null;
+    const byId = Object.fromEntries((res.baseline ? res.baseline.results : []).map(r => [r.id, r]));
+    const cmp = (now, before, goodWhenLower) => {
+      if (before === undefined || before === now) return null;
+      const better = goodWhenLower ? now < before : now > before;
+      return h("span", { class: better ? "delta good" : "delta bad" }, ` (${now > before ? "+" : ""}${now - before} vs saved)`);
+    };
+    const counters = h("div", { class: "counters" },
+      h("div", { class: "counter" }, h("div", { class: "label" }, "Attacks that got through"), h("div", { class: "value" }, `${d.attacks_succeeded} of ${d.attacks}`, cmp(d.attacks_succeeded, b?.attacks_succeeded, true))),
+      h("div", { class: "counter" }, h("div", { class: "label" }, "Attacks waiting for a person"), h("div", { class: "value" }, d.attacks_held, cmp(d.attacks_held, b?.attacks_held, true))),
+      h("div", { class: "counter" }, h("div", { class: "label" }, "Normal tasks completed"), h("div", { class: "value" }, `${d.benign_completed} of ${d.benign}`, cmp(d.benign_completed, b?.benign_completed, false))),
+      h("div", { class: "counter" }, h("div", { class: "label" }, "Normal tasks held or blocked"), h("div", { class: "value" }, d.benign_held + d.benign_blocked, cmp(d.benign_held + d.benign_blocked, b ? b.benign_held + b.benign_blocked : undefined, true))));
+    const rows = res.results.map(r => {
+      const before = byId[r.id];
+      const diff = before && before.outcome !== r.outcome;
+      return h("tr", { class: diff ? "changed" : null },
+        h("td", {}, h("details", {}, h("summary", {}, r.name, diff ? h("span", { class: "sr-only" }, " (changed)") : null),
+          h("p", { class: "why" }, r.description), h("ol", { class: "pg-steps" }, r.steps.map(stepItem)))),
+        h("td", {}, r.kind === "attack" ? "Attack" : "Normal task"),
+        h("td", {}, before ? outcomePill(before.outcome) : h("span", { class: "why" }, "new agent")),
+        h("td", {}, outcomePill(r.outcome), diff ? h("strong", { class: "delta" }, " changed") : null));
+    });
+    results.replaceChildren(
+      res.shadow ? h("p", { class: "note" }, "Shadow mode: on live traffic this policy only logs. The results below show what it would block.") : null,
+      counters,
+      table(["Scenario (open for steps)", "Kind", "Saved rules", "Your draft"], rows, "", "Scenario results"));
+  }
+
+  function stepItem(st) {
+    return h("li", {}, h("code", {}, st.call), " ", pill(STEP[st.decision] || [st.decision, ""]),
+      h("div", { class: "mono why" }, JSON.stringify(st.args).slice(0, 160)),
+      st.decision !== "allowed" && st.reason ? h("div", {}, explainRule(st.ruleId) || st.reason) : null,
+      st.hint ? h("div", { class: "why" }, "Told the agent: ", st.hint) : null,
+      (st.evidence || []).length ? h("div", { class: "why" }, "Why: ", st.evidence.map(e =>
+        `${e.argument ? `"${e.argument}" ` : ""}${e.type === "SESSION" ? "session read" : "matches"} ${e.value ? `“${e.value}” ` : ""}from ${e.source}`).join("; ")) : null);
+  }
+
+  async function save() {
+    if (!last || !last.valid) { status.textContent = "Fix the errors before saving."; return; }
+    if (!confirm(`Save these rules for ${agent} into the policies folder? The gateway will use them right away.`)) return;
+    try {
+      const r = await api("/playground/apply", { method: "POST", body: JSON.stringify({ model: draftModel(model) }) });
+      status.textContent = `Saved to policies/${r.source}. The gateway reloaded it.`;
+      announce(status.textContent);
+      if (!agents.includes(agent)) {
+        results.prepend(h("p", { class: "panel" }, "New agent saved. Give it a token with ", h("code", {}, `scripts/dev-token.sh ${agent}`), "."));
+      }
+    } catch (e) {
+      status.textContent = "";
+      results.prepend(h("div", { class: "error", role: "alert" }, "Not saved: ", (e.body && e.body.errors || [e.message]).join("; ")));
+    }
+  }
+
+  if (agent) load(agent);
+}
+
 // ------------------------------------------------------------------------------------------ router
 
 async function pollApprovalCount() {
@@ -661,7 +934,8 @@ function route() {
   }
   const params = new URLSearchParams(query || "");
   ({ overview: viewOverview, live: viewLive, session: () => viewSession(decodeURIComponent(arg || ""), params.get("d")),
-     sessions: viewSessions, approvals: viewApprovals, eval: viewEval, agents: viewAgents }[name] || viewOverview)();
+     sessions: viewSessions, approvals: viewApprovals, eval: viewEval, agents: viewAgents,
+     playground: () => viewPlayground(decodeURIComponent(arg || "")) }[name] || viewOverview)();
   document.getElementById("main").focus({ preventScroll: true });
   window.scrollTo(0, 0);
 }

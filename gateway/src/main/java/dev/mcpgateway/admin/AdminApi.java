@@ -8,7 +8,14 @@ import dev.mcpgateway.approval.ApprovalService;
 import dev.mcpgateway.audit.AuditLog;
 import dev.mcpgateway.audit.DecisionFeed;
 import dev.mcpgateway.audit.DecisionRecord;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
+import dev.mcpgateway.decision.Scenarios;
+import dev.mcpgateway.decision.Simulator;
 import dev.mcpgateway.pinning.DescriptionPinStore;
+import dev.mcpgateway.policy.PolicyEngine;
+import dev.mcpgateway.policy.PolicyLoader;
+import dev.mcpgateway.policy.PolicyValidationException;
 import dev.mcpgateway.policy.Policy;
 import dev.mcpgateway.policy.PolicyStore;
 import dev.mcpgateway.proxy.Gateway;
@@ -28,8 +35,9 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * Admin API for the dashboard (FR-14). Bound to a separate port; read-only except for approval verdicts and
- * re-approving pinned descriptions. Policies change only through Git (DD-14).
+ * Admin API for the dashboard (FR-14). Bound to a separate port. Writes: approval verdicts, re-approving pinned
+ * descriptions, and (only with GATEWAY_POLICY_EDITS=1, meant for local use) saving a policy from the playground.
+ * In a shared deployment policies change through Git (DD-14); the playground there only simulates.
  */
 public final class AdminApi implements HttpHandler {
 
@@ -43,10 +51,15 @@ public final class AdminApi implements HttpHandler {
     private final AuditLog audit;
     private final Gateway gateway;
     private final byte[] token;
+    private final boolean policyEdits;
+    private static final ObjectMapper YAML_IN = new ObjectMapper(new YAMLFactory());
+    private static final ObjectMapper YAML_OUT = new ObjectMapper(new YAMLFactory()
+            .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
+            .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES));
 
     public AdminApi(ObjectMapper json, DecisionFeed feed, ApprovalService approvals, PolicyStore policies,
                     GatewaySessions sessions, TaintStore taint, DescriptionPinStore pins, AuditLog audit,
-                    Gateway gateway, String token) {
+                    Gateway gateway, String token, boolean policyEdits) {
         this.json = json;
         this.feed = feed;
         this.approvals = approvals;
@@ -57,6 +70,7 @@ public final class AdminApi implements HttpHandler {
         this.audit = audit;
         this.gateway = gateway;
         this.token = token.getBytes(StandardCharsets.UTF_8);
+        this.policyEdits = policyEdits;
     }
 
     @Override
@@ -136,6 +150,8 @@ public final class AdminApi implements HttpHandler {
                 } else if (m.equals("POST") && seg.length == 4 && seg[1].equals("pins") && seg[3].equals("approve")) {
                     boolean ok = pins.approve(URLDecoder.decode(seg[2], StandardCharsets.UTF_8));
                     send(ex, ok ? 200 : 404, Map.of("ok", ok));
+                } else if (path.startsWith("/playground/")) {
+                    playground(ex, m, path, seg);
                 } else if (m.equals("POST") && path.equals("/policies/reload")) {
                     boolean ok = policies.reload();
                     send(ex, ok ? 200 : 422, Map.of("ok", ok, "errors", policies.snapshot().lastErrors()));
@@ -148,6 +164,119 @@ public final class AdminApi implements HttpHandler {
                 send(ex, 503, Map.of("error", "taint store unavailable"));
             }
         }
+    }
+
+    // ------------------------------------------------------------------------------------------- playground
+
+    /** Regex budget per pattern match for policies written in the playground (someone else's patterns). */
+    static final long PLAYGROUND_REGEX_BUDGET_MS = 50;
+
+    private void playground(HttpExchange ex, String m, String path, String[] seg) throws IOException {
+        if (m.equals("GET") && path.equals("/playground/scenarios")) {
+            send(ex, 200, Scenarios.builtin());
+        } else if (m.equals("GET") && path.equals("/playground/catalog")) {
+            send(ex, 200, catalog());
+        } else if (m.equals("GET") && seg.length == 4 && seg[2].equals("policy")) {
+            String agent = seg[3];
+            var text = policies.sourceText(agent);
+            if (text.isEmpty()) {
+                send(ex, 404, Map.of("error", "no policy for " + agent));
+                return;
+            }
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("agent", agent);
+            out.put("source", policies.forAgent(agent).map(Policy::source).orElse(null));
+            out.put("yaml", text.get());
+            out.put("model", YAML_IN.readTree(text.get()));
+            send(ex, 200, out);
+        } else if (m.equals("POST") && path.equals("/playground/simulate")) {
+            JsonNode body = readBody(ex);
+            Draft draft = draft(body);
+            if (draft.errors() != null) {
+                send(ex, 200, Map.of("valid", false, "errors", draft.errors(), "yaml", draft.yaml() == null ? "" : draft.yaml()));
+                return;
+            }
+            Simulator sim = new Simulator(new PolicyEngine(PLAYGROUND_REGEX_BUDGET_MS), gateway.untrustedServers(), gateway.serverNames());
+            List<Simulator.Scenario> scenarios = Scenarios.builtin();
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("valid", true);
+            out.put("yaml", draft.yaml());
+            out.put("shadow", draft.policy().shadow());
+            try {
+                List<Simulator.Result> results = sim.runAll(draft.policy(), scenarios);
+                out.put("results", results);
+                out.put("summary", Simulator.summary(results));
+                String baselineAgent = body.path("baseline").asText(draft.policy().agent());
+                policies.forAgent(baselineAgent).ifPresent(base -> {
+                    Simulator baseSim = new Simulator(new PolicyEngine(), gateway.untrustedServers(), gateway.serverNames());
+                    List<Simulator.Result> br = baseSim.runAll(base, scenarios);
+                    out.put("baseline", Map.of("agent", base.agent(), "version", base.version(),
+                            "results", br, "summary", Simulator.summary(br)));
+                });
+            } catch (PolicyEngine.RegexTimeoutException e) {
+                send(ex, 200, Map.of("valid", false, "errors", List.of(e.getMessage()), "yaml", draft.yaml()));
+                return;
+            }
+            send(ex, 200, out);
+        } else if (m.equals("POST") && path.equals("/playground/apply")) {
+            if (!policyEdits || !policies.editable()) {
+                send(ex, 403, Map.of("error", "policy edits are turned off on this gateway (set GATEWAY_POLICY_EDITS=1 for local use)"));
+                return;
+            }
+            Draft draft = draft(readBody(ex));
+            if (draft.errors() != null) {
+                send(ex, 422, Map.of("ok", false, "errors", draft.errors()));
+                return;
+            }
+            List<String> errors = policies.write(draft.yaml());
+            send(ex, errors.isEmpty() ? 200 : 422, Map.of("ok", errors.isEmpty(), "errors", errors,
+                    "agent", draft.policy().agent(),
+                    "source", policies.forAgent(draft.policy().agent()).map(Policy::source).orElse("")));
+        } else {
+            send(ex, 404, Map.of("error", "not found"));
+        }
+    }
+
+    /** A policy submitted from the playground: as YAML text ("policy") or as a JSON object ("model"). */
+    private record Draft(Policy policy, String yaml, List<String> errors) {}
+
+    private Draft draft(JsonNode body) {
+        String yaml;
+        if (body.path("policy").isTextual()) {
+            yaml = body.get("policy").asText();
+        } else if (body.path("model").isObject()) {
+            try {
+                yaml = "# Edited in the policy playground.\n" + YAML_OUT.writeValueAsString(body.get("model"));
+            } catch (IOException e) {
+                return new Draft(null, null, List.of("cannot convert the policy to YAML"));
+            }
+        } else {
+            return new Draft(null, null, List.of("send the policy as \"policy\" (YAML text) or \"model\" (an object)"));
+        }
+        try {
+            return new Draft(PolicyLoader.parse(yaml, "playground"), yaml, null);
+        } catch (PolicyValidationException e) {
+            return new Draft(null, yaml, e.errors());
+        }
+    }
+
+    /** Tools the playground offers: everything named in a loaded policy or a scenario, with the argument names seen. */
+    private Map<String, Object> catalog() {
+        Map<String, java.util.TreeSet<String>> tools = new java.util.TreeMap<>();
+        for (Policy p : policies.snapshot().policies().values()) {
+            for (Policy.ToolRule r : p.tools()) tools.computeIfAbsent(r.name(), k -> new java.util.TreeSet<>()).addAll(r.args().keySet());
+        }
+        for (Simulator.Scenario sc : Scenarios.builtin()) {
+            for (Simulator.Step st : sc.steps()) tools.computeIfAbsent(st.call(), k -> new java.util.TreeSet<>()).addAll(st.args().keySet());
+        }
+        List<Map<String, Object>> list = new ArrayList<>();
+        tools.forEach((k, v) -> list.add(Map.of("name", k, "args", List.copyOf(v))));
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("tools", list);
+        out.put("servers", gateway.describeServers());
+        out.put("agents", policies.snapshot().policies().keySet().stream().sorted().toList());
+        out.put("editsEnabled", policyEdits && policies.editable());
+        return out;
     }
 
     private Predicate<DecisionRecord> filter(Map<String, String> q) {

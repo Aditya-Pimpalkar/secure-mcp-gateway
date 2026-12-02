@@ -27,6 +27,8 @@ jobs:
           cache: maven
       - name: Test (JUnit 5, jqwik, coverage gate on policy and taint)
         run: mvn -B -f gateway/pom.xml verify
+      - name: Policy tests (scripted scenarios per policy, no servers)
+        run: java -cp gateway/target/gateway.jar dev.mcpgateway.tools.PolicyTest policies/tests
       - name: Load test (fails if overhead p95 >= 20 ms or < 500 calls/s)
         run: |
           mvn -B -q -f gateway/pom.xml -DskipTests package

@@ -48,19 +48,20 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 | FR-11 | Human approval via dashboard or API; reject after timeout (60 s) | P1 | Done |
 | FR-12 | Tool-description pinning; block or alert on change | P1 | Done |
 | FR-13 | OpenTelemetry traces and metrics per decision | P0 | Done |
-| FR-14 | Read-only dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
+| FR-14 | Dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
 | FR-15 | One-command deployment; one identity per agent | P1 | Docker Compose and Azure Bicep done; Azure not yet deployed |
 | FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
 | FR-17 | Per-agent rate limits | P1 | Done |
 | FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
 | FR-19 | AgentDojo adapter | P1 | Not started. Local model while building, one hosted model (one the papers tested) for the final report |
 | FR-20 | Confidentiality: output of `confidential_sources` may not reach `sink: true` tools, as written or URL/base64/hex-encoded; `on_leak` per tool | P1 | Done. Held-out v2 frozen first: 15/17 attacks succeeded at T1 before, 0/17 after, with 0/12 normal tasks blocked |
-| FR-21 | Shadow mode (log, don't block) and a `policy test` command for CI | P1 | Not started |
-| FR-22 | Helpful refusals: a block says what is allowed instead; measured by benign completion | P1 | Not started |
-| FR-23 | Resources and prompts: proxy with taint on resource reads, or keep refused and list in the threat model | P1 | Refused today (deny by default) |
-| FR-24 | Harder attacks in the held-out sets: encodings, look-alikes, split instructions; publish what gets through | P1 | Started in v2 |
+| FR-21 | Shadow mode (log, don't block) and a `policy test` command for CI | P1 | Done. `mode: shadow` forwards and logs `Shadowed`; `scripts/policy-test.sh` runs scripted scenarios per policy in CI |
+| FR-22 | Helpful refusals: a block says what is allowed instead; measured by benign completion | P1 | Done (`refusals: helpful` by default, `minimal` to turn off). Effect on benign completion needs the model-based run; the scripted agent does not read hints |
+| FR-23 | Resources and prompts: proxy with taint on resource reads, or keep refused and list in the threat model | P1 | Done, second option: refused (deny by default) and listed in the threat model. Proxying with taint is future work |
+| FR-24 | Harder attacks in the held-out sets: encodings, look-alikes, split instructions; publish what gets through | P1 | Done in held-out v2 (base64, hex, look-alike domain, split instructions, encoded titles): 15/17 got through T1 before FR-20, 0/17 after |
 | FR-25 | One head-to-head comparison on the same suite (Invariant's open-source guardrails) | P2 | Not started |
 | FR-26 | First-sight pattern scanning of tool descriptions | P2 | Not started |
+| FR-27 | Policy playground: edit an agent's rules in the dashboard and see which scripted attacks and normal tasks change, as a dry run; saving only when enabled locally | P1 | Done. Same decision code as the gateway; 10 built-in scenarios; regex time budget for visitor-written patterns |
 
 ### 1.4 Non-functional requirements
 
@@ -89,13 +90,21 @@ checks in a fixed order, and any failure means deny.
 ```
 request ─▶ authenticate (JWT) ─▶ agent has a policy? ─▶ session belongs to agent?
         ─▶ rate limit ─▶ server known, description pin intact? ─▶ policy (tool, args, egress)
+        ─▶ private data: sink carries a confidential source's content? ─▶ on_leak (block / approval / flag)
         ─▶ taint check ─┬─ clean ───────────────────────────────▶ audit ─▶ forward
                         └─ tainted ─▶ on_taint: block ─▶ deny
                                       on_taint: require_approval ─▶ hold ─▶ approve ─▶ audit ─▶ forward
                                                                          └ reject / timeout ─▶ deny
                                       on_taint: flag ─▶ audit (Tainted) ─▶ forward
 forward ─▶ response from untrusted server? ─▶ extract indicators into the session's taint store
+        ─▶ response from a confidential source? ─▶ remember its indicators and six-word fingerprints
 ```
+
+The middle of this pipeline (policy, private data, taint, approval) is one I/O-free class, `CallDecider`. The live
+gateway, the policy playground and `policy test` all call it, so a simulated decision is the gateway's decision.
+In shadow mode (`mode: shadow`) the gateway runs the same pipeline, records what it would have blocked or held as
+`Shadowed`, asks nobody for approval, and forwards the call. Refusals carry a "What you can do" line built from
+the policy (allowed tools, values, hosts or path prefix; where a tainted value came from).
 
 "Tainted" means a T1 indicator appears in an argument or, under T2, the session is tainted and the tool is
 sensitive. When the policy denies a call, taint evidence is still computed and attached to the record, so a
@@ -126,8 +135,10 @@ Two refinements came out of evaluation:
 | DD-11 | Evaluation splits frozen and hashed; held-out reported separately | One set for tuning and reporting | Prevents grading your own homework |
 | DD-12 | Asynchronous approval with a 60-second timeout that rejects | Block outright; approve synchronously | Keeps risky but legitimate work possible while defaulting to safe |
 | DD-13 | Pin tool descriptions by hash | Trust descriptions as served | Defends against tool poisoning |
-| DD-14 | Dashboard is read-only and a separate service; policies change through Git | Policy editing in the UI | Smaller attack surface; policy changes get review and history |
+| DD-14 | Dashboard is a separate service; in a shared deployment policies change through Git, and the playground only simulates | Policy editing in the UI | Smaller attack surface; policy changes get review and history. Saving from the playground exists for local use only (`GATEWAY_POLICY_EDITS=1` on the gateway, refused by the dashboard in public mode) |
 | DD-15 | Private networking for MCP servers (compose internal network; Container Apps private ingress) | Public servers | Servers reachable only via the gateway |
+| DD-16 | One decision core shared by the gateway, the playground and `policy test` | A separate simulator | A simulator that reimplements the rules drifts from them; sharing the code makes playground results trustworthy |
+| DD-17 | Helpful refusals name the allowed values | Rule ID only | An honest agent can correct itself instead of giving up. Cost: an injected agent also learns the allow-lists. Accepted, because the allow-lists, taint and private-data checks still hold whatever it learns; `refusals: minimal` turns hints off. Hints never suggest rewording private content |
 
 Implementation choices not in the original log:
 
@@ -173,7 +184,8 @@ and server-to-client requests are refused rather than inspected.
 
 ## 3. UI design
 
-The dashboard is read-only and answers one question per screen.
+The dashboard answers one question per screen. Its writes are approval verdicts and, locally, saving a policy
+from the playground.
 
 | Screen | Question | Key elements |
 |---|---|---|
@@ -182,6 +194,7 @@ The dashboard is read-only and answers one question per screen.
 | Approvals | What needs a human now? | Held calls with a countdown to auto-reject; approve and reject with a reason |
 | Evaluation | Does it work, and at what cost? | Attack success and false-block rate per condition; held-out and dev shown separately; data table toggle |
 | Agents and policies | Who can do what? | Agent, allowed tools, taint tier, egress, rate limit, policy file and version; servers and trust; pin drift |
+| Policy playground | What would changing a rule break? | Form per tool (allowed, sensitive, sends data out, returns private data, argument limits) and per agent (mode, tier, websites); ten scenarios run on every change; saved rules vs draft side by side, changed rows highlighted; steps with the rule, the hint and the evidence; generated YAML; Save only locally |
 
 Accessibility: status is icon plus text, never color alone; every action works from the keyboard with a visible
 focus ring; the live feed announces politely and can be paused; the approval countdown is announced at 30 s and

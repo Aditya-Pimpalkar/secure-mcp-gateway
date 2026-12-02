@@ -1,8 +1,9 @@
 """Dashboard service for the Secure MCP Gateway (FR-14, DD-14).
 
-A separate, read-only service: it serves the static UI and proxies a fixed allow-list of admin API calls to the
-gateway, adding the admin token server-side so it never reaches the browser. The only writes it forwards are
-approval verdicts. Policies change through Git, not here.
+A separate service: it serves the static UI and proxies a fixed allow-list of admin API calls to the gateway,
+adding the admin token server-side so it never reaches the browser. Writes it forwards: approval verdicts and,
+for local use only, saving a policy from the playground (the gateway also needs GATEWAY_POLICY_EDITS=1).
+Playground simulations are dry runs and are allowed in public mode.
 
   GATEWAY_ADMIN_URL=http://127.0.0.1:8081/admin GATEWAY_ADMIN_TOKEN=... python dashboard/server.py --port 8090
 
@@ -21,6 +22,8 @@ import json
 import sys
 import os
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -51,8 +54,24 @@ def demo_token() -> str:
     return tok
 
 GET_ROUTES = [r"^/stats$", r"^/decisions$", r"^/sessions$", r"^/sessions/[A-Za-z0-9_]+$", r"^/approvals$",
-              r"^/agents$", r"^/servers$", r"^/pins$"]
-POST_ROUTES = [r"^/approvals/apr_[A-Za-z0-9]+/(approve|reject)$"]
+              r"^/agents$", r"^/servers$", r"^/pins$",
+              r"^/playground/scenarios$", r"^/playground/catalog$", r"^/playground/policy/[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"]
+POST_ROUTES = [r"^/approvals/apr_[A-Za-z0-9]+/(approve|reject)$", r"^/playground/apply$"]
+SIMULATE_MAX_BODY = 64 * 1024
+_sim_lock = threading.Lock()
+_sim_times: list[float] = []
+
+
+def simulate_allowed() -> bool:
+    """At most 20 simulations per 10 seconds across all visitors: each one is cheap, but not free."""
+    now = time.monotonic()
+    with _sim_lock:
+        while _sim_times and now - _sim_times[0] > 10:
+            _sim_times.pop(0)
+        if len(_sim_times) >= 20:
+            return False
+        _sim_times.append(now)
+        return True
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -139,8 +158,16 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:  # servers down, token expired, ...
                 return self._json(502, {"error": f"demo failed: {e.__class__.__name__}: {e}"})
             return self._json(429 if "retryAfter" in result else 200, result)
+        if path == "/api/playground/simulate":
+            length = int(self.headers.get("Content-Length") or 0)
+            if length > SIMULATE_MAX_BODY:
+                return self._json(413, {"error": "policy too large"})
+            if not simulate_allowed():
+                return self._json(429, {"error": "busy; try again in a few seconds"})
+            body = self.rfile.read(length) if length else b"{}"
+            return self._proxy("POST", "/playground/simulate", "", body)
         if PUBLIC:
-            return self._json(403, {"error": "this is a public demo: approvals are view-only"})
+            return self._json(403, {"error": "this is a public demo: approving calls and saving policies are turned off"})
         sub = path[4:] if path.startswith("/api/") else ""
         if not any(re.match(rx, sub) for rx in POST_ROUTES):
             return self._json(404, {"error": "not found"})

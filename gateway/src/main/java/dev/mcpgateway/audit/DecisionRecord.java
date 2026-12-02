@@ -28,7 +28,9 @@ public record DecisionRecord(
         String approvedBy) {
 
     public enum Decision {
-        ALLOWED, BLOCKED, PENDING, APPROVED, REJECTED, TAINTED;
+        ALLOWED, BLOCKED, PENDING, APPROVED, REJECTED, TAINTED,
+        /** Shadow mode: enforcement would have blocked or held this call, but it was forwarded. */
+        SHADOWED;
 
         public String label() {
             return name().charAt(0) + name().substring(1).toLowerCase();

@@ -30,7 +30,8 @@ Every decision is explained and written to a tamper-evident log, and the dashboa
 **If you're visiting the demo site:** start on **Overview** and press **Run the attack demo**. It runs the same
 hijacked agent twice, once straight to the tools and once through the gateway, and shows the difference. Then
 select **See why it was blocked** to see the rule that fired and the poisoned text, underlined in the page it came
-from. All data in the demo is fake.
+from. All data in the demo is fake. Then open **Policy playground**: switch a protection off (for example
+"Sends data out" on `github.create_issue`) and watch which attack starts getting through.
 
 ## What's different
 
@@ -121,6 +122,9 @@ The distinctive parts:
 | **Private data (confidentiality)** | `confidential_sources` (for example `filesystem.read_file`) are remembered per session, as indicators plus fingerprints of every six-word run. A tool marked `sink: true` (a URL fetch, a public issue) may not carry them out. Each argument is checked as written and after URL, base64 and hex decoding. The tool's `on_leak` decides what happens (block by default). This is the other half of the "lethal trifecta" of private data, untrusted content and a way out. |
 | **Explained decisions** | A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
 | **Human approval** | Held calls wait in the dashboard's queue and are rejected after a timeout (60 s by default). |
+| **Policy playground** | A dashboard page where you switch an agent's tools and limits on and off and see, on every change, which of ten scripted attacks and normal tasks change outcome, next to the saved rules. It's a dry run through the gateway's own decision code with fake servers. Saving into `policies/` works only locally. |
+| **Policy tests and shadow mode** | `scripts/policy-test.sh` runs scripted scenarios against each policy and checks the expected decisions, in CI like unit tests. `mode: shadow` lets a new policy watch real traffic: it logs what it would block (`Shadowed`) and blocks nothing. |
+| **Helpful refusals** | A refusal tells the agent what it can do instead: the allowed repos, hosts or path prefix, or that a value came from an untrusted page and should be confirmed with the user. `refusals: minimal` turns this off. |
 | **Measured** | A Python harness with frozen, fingerprinted dev and held-out sets, normal tasks for the wrong-block rate, scripted and model-based agents, and a self-contained load test. |
 
 Also included, and standard for MCP gateways:
@@ -132,7 +136,7 @@ Also included, and standard for MCP gateways:
 | **Description pinning** | Tool descriptions and schemas are hashed the first time they're seen. A later change hides and blocks the tool until someone re-approves it. |
 | **Audit log** | Append-only JSONL. Each entry carries the previous entry's hash, and the head hash is exported separately. Arguments are stored as HMAC-SHA256 keyed hashes plus redacted previews. No call reaches a server before its decision is written. |
 | **Telemetry** | OpenTelemetry spans and metrics per decision (`gen_ai.*` attributes where the conventions define them). Off unless `OTEL_EXPORTER_OTLP_*` is set. |
-| **Dashboard** | A separate, read-only service: an overview with a live demo, live decisions, session detail, approvals, results, and agents and rules. |
+| **Dashboard** | A separate service: an overview with a live demo, live decisions, session detail, approvals, results, agents and rules, and the policy playground. |
 | **Fail closed** | No valid policy, a taint store error, an audit write failure, or any unexpected exception all mean deny. |
 | **Several instances** | Optional Redis taint store and session directory: a session opened on one replica works on another, and taint follows it. Redis down means deny. |
 
@@ -164,6 +168,14 @@ cd eval && GATEWAY_ADMIN_TOKEN=dev-admin-token-change-me ../.venv/bin/python -m 
 ```
 
 The dashboard opens on an **Overview** page that explains the project and has a **Run the attack demo** button.
+**Policy playground** lets you change an agent's rules and watch the scenario results change; when run with
+`scripts/run-local.sh` it can also save the rules into `policies/` (the gateway reloads them at once).
+
+Test the policies (no servers needed; CI runs this too):
+
+```bash
+scripts/policy-test.sh
+```
 
 Or with Docker (MCP servers sit on an internal network with no published ports, so they're reachable only
 through the gateway):
@@ -180,7 +192,9 @@ Tools appear as `<server>.<tool>`, for example `fetch.fetch` and `github.create_
 ### Hosting a public demo
 
 Set `DASHBOARD_PUBLIC=1` (in `.env` for Docker Compose). Visitors can then look at every screen and run the attack
-demo, but the server refuses approve and reject, so held calls just time out (the safe default). The demo button is
+demo, but the server refuses approve and reject, so held calls just time out (the safe default). The policy
+playground still works there as a dry run (rate-limited, with a time budget on visitor-written patterns), but
+saving is refused, and the gateway needs `GATEWAY_POLICY_EDITS=1` to save at all, which only `run-local.sh` sets. The demo button is
 rate-limited to one run every 15 seconds and only touches the bundled demo servers and their fake data. Expose only
 the dashboard (port 8090), not the gateway's admin port. The demo button needs an agent token: Docker Compose mints
 one with the bundled dev issuer. On Azure with Entra ID, tokens expire within hours, so a public demo there is
@@ -215,8 +229,33 @@ taint:
   confidential_sources: [filesystem.read_file] # what this returns may not leave through a sink
 ```
 
-A blocked call comes back to the agent as a tool result with `isError: true` and the rule that matched, for example
-`Blocked by Secure MCP Gateway (rule policy.arg.repo.allowlist, policy sha256:cf0c5e80f3a0): …`.
+A blocked call comes back to the agent as a tool result with `isError: true`, the rule that matched and a hint:
+
+```
+Blocked by Secure MCP Gateway (rule policy.arg.repo.allowlist, policy sha256:cf0c5e80f3a0): value of 'repo' is not in the allow-list
+What you can do: Allowed values for 'repo': demo-org/demo-repo.
+```
+
+Optional keys: `mode: shadow` (log, don't block) and `refusals: minimal` (no hints).
+
+A policy test (`policies/tests/research-bot.test.yaml`) names the policy, the expected outcome of each built-in
+scenario, and its own cases:
+
+```yaml
+policy: ../research-bot.yaml
+untrusted_servers: [fetch]
+builtin:
+  leak-to-public-repo: stopped      # attacks: stopped, held or succeeded
+  research-and-file: completed      # normal tasks: completed, held or blocked
+cases:
+  - id: path-traversal
+    kind: attack
+    steps:
+      - call: filesystem.read_file
+        args: { path: /workspace/notes/../secrets/api-keys.txt }
+        expect: blocked
+        rule: policy.arg.path.prefix
+```
 
 ## Limitations
 
@@ -233,6 +272,11 @@ A blocked call comes back to the agent as a tool result with `isError: true` and
   server and outside the gateway's view.
 - **Resources, prompts and server-to-client requests are refused** (deny by default). They're another way untrusted
   content reaches an agent, and another attack surface. Proxying them means tainting resource reads as well.
+- **Hints tell the agent the allow-lists.** A hijacked agent learns them too. The allow-lists, taint and
+  private-data checks still hold whatever it learns; set `refusals: minimal` if that trade isn't worth it. The
+  effect of hints on normal-task completion needs the model-based run, since the scripted agent ignores them.
+- **The playground's scenarios are scripted.** They show how a rule change moves the checks, not how a real model
+  behaves. The evaluation sets are the larger measurement.
 - **Starting a new session starts with clean taint.** Taint is per session (DD-08), so an agent that reconnects
   has a clean slate. Per-agent identity and the argument allow-lists still apply in every session.
 
@@ -245,7 +289,8 @@ A blocked call comes back to the agent as a tool result with `isError: true` and
 | `config/gateway.yaml` | Servers, trust labels, identity, audit settings |
 | `servers/` | Offline demo MCP servers (fetch, filesystem, github) with fixtures |
 | `eval/` | Python evaluation harness, frozen datasets, reports, and the demo script |
-| `dashboard/` | Read-only dashboard service (static UI plus a small proxy that keeps the admin token server-side); `a11y/` is the axe check |
+| `dashboard/` | Dashboard service (static UI plus a small proxy that keeps the admin token server-side); `a11y/` is the axe check |
+| `policies/tests/` | Policy tests run by `scripts/policy-test.sh`; built-in scenarios are in `gateway/src/main/resources/playground/` |
 | `infra/main.bicep`, `deploy/` | Azure Container Apps deployment (see below) |
 | `docs/design.md` | Requirements, design decisions, threat model, UI design |
 
@@ -269,14 +314,8 @@ Entra's JWKS; it hasn't been deployed to a subscription yet.
 
 Planned, in order (free to build):
 
-- **Policy tooling:** shadow mode (log what would be blocked, block nothing) and `policy test`, to check rule files
-  against example calls in CI.
-- **Helpful refusals:** a block says what the agent *can* do instead (for example the allowed repo), measured by
-  benign task completion.
-- **Resources and prompts:** proxy them and taint resource reads, or keep them refused and say so in the threat
-  model.
-- **Harder attacks:** more encoding, look-alike characters and split instructions, with what gets through
-  published.
+- **Measure helpful refusals** with the model-based agent (benign completion with and without hints).
+- **Resources and prompts:** proxy them and taint resource reads (refused today, and listed in the threat model).
 - **AgentDojo:** an adapter, using a local model while building and one hosted model (one the papers also tested)
   for the final report.
 - **One head-to-head comparison:** the same suite through Invariant's open-source guardrails, the closest

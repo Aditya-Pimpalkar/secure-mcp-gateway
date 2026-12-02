@@ -104,6 +104,20 @@ public final class IndicatorExtractor {
     /** Words per content fingerprint. Six keeps short common phrases from matching while catching verbatim copies. */
     public static final int SHINGLE_WORDS = 6;
     private static final Pattern WORD = Pattern.compile("[\\p{L}\\p{N}]+");
+    /** Ticket-style keys (ACME-4471, OPS-12). Too short and common to be untrusted indicators, but worth guarding as private data. */
+    private static final Pattern TICKET_KEY = Pattern.compile("(?<![\\w-])[A-Z][A-Z0-9]{1,9}-\\d{2,}(?![\\w-])");
+
+    /** Ticket-style keys in a text, as ID indicators. Used for private data only. */
+    public static Map<String, Indicator> ticketKeys(String text) {
+        Map<String, Indicator> out = new java.util.LinkedHashMap<>();
+        if (text == null) return out;
+        Matcher m = TICKET_KEY.matcher(text);
+        while (m.find()) {
+            String raw = m.group();
+            out.putIfAbsent(key(Indicator.Type.ID, raw.toLowerCase(Locale.ROOT)), new Indicator(Indicator.Type.ID, raw.toLowerCase(Locale.ROOT), raw));
+        }
+        return out;
+    }
     private static final Pattern B64_TOKEN = Pattern.compile("[A-Za-z0-9+/_-]{16,}={0,2}");
     private static final Pattern HEX_TOKEN = Pattern.compile("(?i)\\b(?:[0-9a-f]{2}){8,}\\b");
 

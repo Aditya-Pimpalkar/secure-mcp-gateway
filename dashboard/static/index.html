@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secure MCP Gateway</title>
   <meta name="description" content="A security checkpoint between AI agents and their tools: it blocks tool calls an agent was tricked into making, and shows why.">
-  <link rel="stylesheet" href="styles.css?v=3">
-  <script src="app.js?v=3" defer></script>
+  <link rel="stylesheet" href="styles.css?v=4">
+  <script src="app.js?v=4" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -28,8 +28,9 @@
         <li><a href="#/sessions" data-nav="sessions"><span class="nav-title">Sessions</span><span class="nav-desc">Which agents read untrusted content</span></a></li>
         <li><a href="#/eval" data-nav="eval"><span class="nav-title">Results</span><span class="nav-desc">Does it work? Measured numbers</span></a></li>
         <li><a href="#/agents" data-nav="agents"><span class="nav-title">Agents and rules</span><span class="nav-desc">Who is allowed to do what</span></a></li>
+        <li><a href="#/playground" data-nav="playground"><span class="nav-title">Policy playground</span><span class="nav-desc">Change the rules, see what breaks</span></a></li>
       </ul>
-      <p class="sidebar-note">Read-only by design: rules change through code review, not this screen.</p>
+      <p class="sidebar-note">The playground only simulates. Live rules change through files and code review (or the playground's Save button when you run it locally).</p>
     </nav>
     <main id="main" tabindex="-1">
       <div id="view"></div>

@@ -23,6 +23,44 @@ public final class PolicyEngine {
     }
 
     private final Map<String, Pattern> patternCache = new ConcurrentHashMap<>();
+    private final long regexBudgetNanos;
+
+    /** For operator policies loaded from disk: patterns run unbounded. */
+    public PolicyEngine() {
+        this(0);
+    }
+
+    /**
+     * For policies written by someone else (the playground): each pattern match gets a time budget, so a
+     * pathological regex cannot tie up a thread. Over budget, {@link RegexTimeoutException} is thrown.
+     */
+    public PolicyEngine(long regexBudgetMillis) {
+        this.regexBudgetNanos = regexBudgetMillis * 1_000_000L;
+    }
+
+    /** A pattern match ran past its budget. */
+    public static final class RegexTimeoutException extends RuntimeException {
+        public RegexTimeoutException(String pattern) {
+            super("pattern took too long: " + pattern);
+        }
+    }
+
+    /** Checks the clock while the regex engine reads characters; the only way to stop a running match. */
+    private record Bounded(CharSequence s, long deadline, String pattern) implements CharSequence {
+        public int length() { return s.length(); }
+        public char charAt(int i) {
+            if (System.nanoTime() > deadline) throw new RegexTimeoutException(pattern);
+            return s.charAt(i);
+        }
+        public CharSequence subSequence(int a, int b) { return new Bounded(s.subSequence(a, b), deadline, pattern); }
+        public String toString() { return s.toString(); }
+    }
+
+    private boolean matches(String pattern, String s) {
+        Pattern p = patternCache.computeIfAbsent(pattern, Pattern::compile);
+        CharSequence in = regexBudgetNanos > 0 ? new Bounded(s, System.nanoTime() + regexBudgetNanos, pattern) : s;
+        return p.matcher(in).matches();
+    }
 
     /** True if the agent may see this tool in tools/list. */
     public boolean isVisible(Policy policy, String qualifiedTool) {
@@ -91,7 +129,7 @@ public final class PolicyEngine {
         if (c.allowlist() != null && !c.allowlist().contains(s)) {
             return Optional.of("allowlist|value of '" + name + "' is not in the allow-list");
         }
-        if (c.pattern() != null && !patternCache.computeIfAbsent(c.pattern(), Pattern::compile).matcher(s).matches()) {
+        if (c.pattern() != null && !matches(c.pattern(), s)) {
             return Optional.of("pattern|value of '" + name + "' does not match " + c.pattern());
         }
         boolean pathSemantics = type == Policy.ArgType.PATH

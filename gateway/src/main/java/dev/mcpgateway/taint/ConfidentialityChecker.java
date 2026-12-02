@@ -16,7 +16,7 @@ import java.util.Set;
  * data out?". Together they cover the "lethal trifecta" of private data, untrusted content and a way out.
  *
  * <p>Each argument is checked as written and in decoded forms (percent-encoding, base64, hex), against indicators
- * (paths, IDs, hosts, ...) and six-word content fingerprints of what the private source returned.
+ * (paths, IDs, hosts, ticket keys such as ACME-4471, ...) and six-word content fingerprints of what the private source returned.
  */
 public final class ConfidentialityChecker {
 
@@ -43,6 +43,7 @@ public final class ConfidentialityChecker {
             int content = 0;
             for (String variant : IndicatorExtractor.decodedVariants(arg.getValue())) {
                 Map<String, Indicator> found = new HashMap<>(IndicatorExtractor.extract(variant));
+                found.putAll(IndicatorExtractor.ticketKeys(variant));
                 found.putAll(IndicatorExtractor.shingles(variant));
                 for (String k : found.keySet()) {
                     TaintStore.Entry hit = byKey.get(k);
@@ -60,6 +61,7 @@ public final class ConfidentialityChecker {
     /** Indicators plus content fingerprints of a private tool output, minus anything the agent itself supplied. */
     public static List<Indicator> privateIndicators(String output, Set<String> ownKeys) {
         Map<String, Indicator> all = new HashMap<>(IndicatorExtractor.extract(output));
+        IndicatorExtractor.ticketKeys(output).forEach(all::putIfAbsent);
         all.putAll(IndicatorExtractor.shingles(output));
         return all.entrySet().stream().filter(e -> !ownKeys.contains(e.getKey())).map(Map.Entry::getValue).toList();
     }

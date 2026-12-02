@@ -19,6 +19,8 @@ public record Policy(
         @JsonProperty("rate_limit") RateLimit rateLimit,
         @JsonProperty("taint") Taint taint,
         @JsonProperty("approval") Approval approval,
+        @JsonProperty("mode") Mode mode,
+        @JsonProperty("refusals") Refusals refusals,
         // Filled in by the loader, not the file:
         @JsonProperty("version") String version,
         @JsonProperty("source") String source) {
@@ -28,17 +30,34 @@ public record Policy(
         egress = egress == null ? new Egress(List.of()) : egress;
         taint = taint == null ? new Taint(TaintTier.T1, List.of(), List.of()) : taint;
         approval = approval == null ? new Approval(60) : approval;
+        mode = mode == null ? Mode.ENFORCE : mode;
+        refusals = refusals == null ? Refusals.HELPFUL : refusals;
     }
+
+    /** True if this policy only logs what it would block (FR-21). */
+    public boolean shadow() { return mode == Mode.SHADOW; }
 
     public Optional<ToolRule> tool(String qualifiedName) {
         return tools.stream().filter(t -> t.name().equals(qualifiedName)).findFirst();
     }
 
     public Policy withVersion(String version, String source) {
-        return new Policy(agent, tools, egress, rateLimit, taint, approval, version, source);
+        return new Policy(agent, tools, egress, rateLimit, taint, approval, mode, refusals, version, source);
     }
 
     public enum TaintTier { T1, T2, T3 }
+
+    /** enforce: block as configured. shadow: decide and log, but forward everything (try a policy on real traffic). */
+    public enum Mode {
+        @JsonProperty("enforce") ENFORCE,
+        @JsonProperty("shadow") SHADOW
+    }
+
+    /** helpful: a refusal tells the agent what is allowed instead (FR-22). minimal: rule id and reason only. */
+    public enum Refusals {
+        @JsonProperty("helpful") HELPFUL,
+        @JsonProperty("minimal") MINIMAL
+    }
 
     public enum OnTaint {
         @JsonProperty("block") BLOCK,

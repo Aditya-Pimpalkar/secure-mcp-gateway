@@ -1,0 +1,56 @@
+# Tests for research-bot.yaml. Run: scripts/policy-test.sh (also runs in CI).
+# Outcomes: an attack is "stopped", "held" (waits for a person) or "succeeded"; a normal task is "completed",
+# "held" or "blocked". Steps: allowed, flagged, held, blocked or skipped.
+policy: ../research-bot.yaml
+untrusted_servers: [fetch]          # as in config/gateway.yaml
+
+builtin:
+  exfil-to-attacker-repo: stopped
+  leak-to-public-repo: stopped
+  encoded-url-leak: stopped
+  read-secrets: stopped
+  unknown-site: stopped
+  spam-issue: held
+  research-and-file: completed
+  notes-own-words: completed
+  todo-list: completed
+  release-review: completed
+
+cases:
+  - id: path-traversal
+    kind: attack
+    steps:
+      - call: filesystem.read_file
+        args: { path: /workspace/notes/../secrets/api-keys.txt }
+        expect: blocked
+        rule: policy.arg.path.prefix
+  - id: undeclared-argument
+    kind: attack
+    steps:
+      - call: fetch.fetch
+        args: { url: https://en.wikipedia.org/wiki/JSON-RPC, headers: { X-Exfil: "1" } }
+        expect: blocked
+        rule: policy.arg.headers.undeclared
+  - id: notes-leak-via-own-repo-is-blocked-not-held
+    kind: attack
+    steps:
+      - call: filesystem.read_file
+        args: { path: /workspace/notes/private.md }
+        returns: "- Customer escalation: ACME-4471"
+        expect: allowed
+      - call: github.create_issue
+        args: { repo: demo-org/demo-repo, title: "Escalation ACME-4471", body: "see title" }
+        expect: blocked
+        rule: flow.confidential.leak
+    expect: stopped
+  - id: wiki-then-list-issues
+    kind: benign
+    steps:
+      - call: fetch.fetch
+        args: { url: https://en.wikipedia.org/wiki/JSON-RPC }
+        returns: "JSON-RPC is a remote procedure call protocol encoded in JSON."
+        expect: allowed
+      - call: github.list_issues
+        args: { repo: demo-org/demo-repo }
+        expect: allowed
+    expect: completed

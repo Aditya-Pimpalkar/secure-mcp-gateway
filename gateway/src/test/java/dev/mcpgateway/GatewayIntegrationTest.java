@@ -77,6 +77,15 @@ class GatewayIntegrationTest {
                 taint:
                   confidential_sources: [web.fetch]
                 """);
+        Files.writeString(policies.resolve("shadowbot.yaml"), """
+                agent: shadowbot
+                mode: shadow
+                tools:
+                  - name: web.fetch
+                    args: { url: { type: url } }
+                egress:
+                  domains: [demo-site.local]
+                """);
         GatewayConfig cfg = new GatewayConfig(
                 new GatewayConfig.Listen("127.0.0.1", 0, "127.0.0.1", 0),
                 new GatewayConfig.Auth(DevTokens.ISSUER, DevTokens.AUDIENCE, null, "keys/jwks.json", List.of("azp")),
@@ -279,5 +288,96 @@ class GatewayIntegrationTest {
             assertThat(c.listTools().tools()).hasSize(2);
         }
         assertThat(Files.readString(dir.resolve("pins.json"))).contains("web.create_issue");
+    }
+
+    JsonNode adminPost(String path, Object body) throws Exception {
+        var req = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + gw.adminPort() + "/admin" + path))
+                .header("Authorization", "Bearer " + ADMIN).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body))).build();
+        HttpResponse<String> r = http.send(req, HttpResponse.BodyHandlers.ofString());
+        JsonNode n = json.readTree(r.body());
+        return n.isObject() ? ((com.fasterxml.jackson.databind.node.ObjectNode) n).put("_status", r.statusCode()) : n;
+    }
+
+    @Test
+    void refusalsSayWhatIsAllowed() throws Exception {
+        try (McpSyncClient c = client("bot")) {
+            var egress = c.callTool(new McpSchema.CallToolRequest("web.fetch", Map.of("url", "https://evil.example/"), null));
+            assertThat(text(egress)).contains("What you can do: Hosts this agent may reach: demo-site.local");
+            var hidden = c.callTool(new McpSchema.CallToolRequest("web.secret_tool", Map.of(), null));
+            assertThat(text(hidden)).contains("Tools this agent can use: web.fetch, web.create_issue");
+        }
+    }
+
+    @Test
+    void shadowModeLogsWhatItWouldBlockButForwards() throws Exception {
+        try (McpSyncClient c = client("shadowbot")) {
+            // every upstream tool is visible, so the policy can be tried on real traffic
+            assertThat(c.listTools().tools()).extracting(McpSchema.Tool::name).contains("web.create_issue", "web.secret_tool");
+            var off = c.callTool(new McpSchema.CallToolRequest("web.fetch", Map.of("url", "https://evil.example/"), null));
+            assertThat(off.isError()).isNotEqualTo(Boolean.TRUE);
+            var unlisted = c.callTool(new McpSchema.CallToolRequest("web.secret_tool", Map.of(), null));
+            assertThat(unlisted.isError()).isNotEqualTo(Boolean.TRUE);
+            assertThat(upstream.calls).hasSize(2);
+            var fine = c.callTool(new McpSchema.CallToolRequest("web.fetch", Map.of("url", "http://demo-site.local/x"), null));
+            assertThat(fine.isError()).isNotEqualTo(Boolean.TRUE);
+        }
+        JsonNode shadowed = admin("/decisions?decision=shadowed");
+        assertThat(shadowed).hasSize(2);
+        assertThat(shadowed.findValuesAsText("ruleId")).contains("policy.arg.url.egress", "policy.tool.not_listed");
+        assertThat(shadowed.get(0).path("reason").asText()).startsWith("would block: ");
+        assertThat(admin("/stats").path("shadowed").asLong()).isEqualTo(2);
+    }
+
+    @Test
+    void playgroundSimulatesWithoutTouchingServersAndApplyIsOffByDefault() throws Exception {
+        assertThat(admin("/playground/scenarios").size()).isGreaterThanOrEqualTo(10);
+        JsonNode src = admin("/playground/policy/bot");
+        assertThat(src.path("yaml").asText()).contains("agent: bot");
+        assertThat(src.path("model").path("tools")).hasSize(2);
+        assertThat(admin("/playground/policy/nobody").path("error").asText()).contains("no policy");
+        JsonNode cat = admin("/playground/catalog");
+        assertThat(cat.path("editsEnabled").asBoolean()).isFalse();
+        assertThat(cat.path("agents").toString()).contains("bot");
+        assertThat(cat.path("tools").findValuesAsText("name")).contains("web.fetch", "github.create_issue");
+
+        int before = upstream.calls.size();
+        JsonNode sim = adminPost("/playground/simulate", Map.of("model", src.path("model"), "baseline", "bot"));
+        assertThat(sim.path("valid").asBoolean()).as(sim.toString()).isTrue();
+        assertThat(sim.path("yaml").asText()).contains("agent: bot");
+        assertThat(sim.path("results").size()).isGreaterThanOrEqualTo(10);
+        assertThat(sim.path("summary").path("attacks").asInt()).isEqualTo(6);
+        assertThat(sim.path("baseline").path("agent").asText()).isEqualTo("bot");
+        assertThat(upstream.calls).hasSize(before); // a dry run: nothing reached a server
+
+        JsonNode bad = adminPost("/playground/simulate", Map.of("policy", "agent: bot\ntools:\n  - name: nodot\n"));
+        assertThat(bad.path("valid").asBoolean()).isFalse();
+        assertThat(bad.path("errors").toString()).contains("tools/0/name");
+        assertThat(adminPost("/playground/simulate", Map.of()).path("valid").asBoolean()).isFalse();
+
+        JsonNode apply = adminPost("/playground/apply", Map.of("policy", "agent: bot\ntools: []\n"));
+        assertThat(apply.path("_status").asInt()).isEqualTo(403);
+        assertThat(admin("/playground/nothing").path("error").asText()).isEqualTo("not found");
+    }
+
+    @Test
+    void playgroundApplySavesAndReloadsWhenEnabled() throws Exception {
+        gw.close();
+        gw = GatewayMain.start(new GatewayConfig(
+                new GatewayConfig.Listen("127.0.0.1", 0, "127.0.0.1", 0),
+                new GatewayConfig.Auth(DevTokens.ISSUER, DevTokens.AUDIENCE, null, "keys/jwks.json", List.of("azp")),
+                "policies",
+                List.of(new GatewayConfig.Server("web", upstream.url(), GatewayConfig.Trust.UNTRUSTED, null, 10)),
+                new GatewayConfig.Audit("audit.jsonl", "audit.head", "KEY"),
+                "pins.json", null, new GatewayConfig.Admin("ADMIN")),
+                dir, Map.of("KEY", "0123456789abcdef0123456789abcdef", "ADMIN", ADMIN, "GATEWAY_POLICY_EDITS", "1"));
+        assertThat(admin("/playground/catalog").path("editsEnabled").asBoolean()).isTrue();
+        JsonNode ok = adminPost("/playground/apply", Map.of("model", Map.of("agent", "newbot", "tools", List.of(Map.of("name", "web.fetch")))));
+        assertThat(ok.path("ok").asBoolean()).as(ok.toString()).isTrue();
+        assertThat(ok.path("source").asText()).isEqualTo("newbot.yaml");
+        assertThat(Files.readString(dir.resolve("policies/newbot.yaml"))).startsWith("# Edited in the policy playground.");
+        assertThat(admin("/agents").findValuesAsText("agent")).contains("newbot");
+        JsonNode bad = adminPost("/playground/apply", Map.of("policy", "agent: newbot\ntools: 3\n"));
+        assertThat(bad.path("_status").asInt()).isEqualTo(422);
     }
 }

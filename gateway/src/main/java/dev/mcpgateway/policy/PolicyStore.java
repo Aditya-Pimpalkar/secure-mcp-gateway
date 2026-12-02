@@ -4,6 +4,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
 import java.nio.file.Path;
@@ -61,6 +64,62 @@ public final class PolicyStore implements AutoCloseable {
     }
 
     public Snapshot snapshot() { return current.get(); }
+
+    /** True if this store reads a directory (so it can be edited). */
+    public boolean editable() { return dir != null; }
+
+    /** The file text behind an agent's active policy, if it came from disk. */
+    public Optional<String> sourceText(String agentId) {
+        Policy p = current.get().policies().get(agentId);
+        if (p == null || dir == null || p.source() == null) return Optional.empty();
+        try {
+            return Optional.of(Files.readString(dir.resolve(p.source()), StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * Saves one policy document (local edits from the dashboard playground) and reloads. The text is validated
+     * first; it replaces the file of the agent's current policy, or becomes {@code <agent>.yaml} for a new agent.
+     * If the reloaded set is invalid the old file is put back. Returns the errors, empty on success.
+     */
+    public synchronized List<String> write(String yaml) {
+        if (dir == null) return List.of("policies are not loaded from a directory");
+        Policy parsed;
+        try {
+            parsed = PolicyLoader.parse(yaml, "playground");
+        } catch (PolicyValidationException e) {
+            return e.errors();
+        }
+        Policy existing = current.get().policies().get(parsed.agent());
+        Path target = existing != null && existing.source() != null
+                ? dir.resolve(existing.source()).normalize()
+                : dir.resolve(parsed.agent() + ".yaml").normalize();
+        if (!target.getParent().equals(dir.normalize())) return List.of("refusing to write outside the policy folder");
+        byte[] old = null;
+        try {
+            if (Files.exists(target)) {
+                if (existing == null) return List.of(target.getFileName() + " already exists and holds another policy");
+                old = Files.readAllBytes(target);
+            }
+            Path tmp = Files.createTempFile(dir, ".playground-", ".tmp");
+            Files.writeString(tmp, yaml, StandardCharsets.UTF_8);
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            return List.of("cannot write " + target.getFileName() + ": " + e.getMessage());
+        }
+        if (reload()) return List.of();
+        List<String> errors = current.get().lastErrors();
+        try {
+            if (old != null) Files.write(target, old);
+            else Files.deleteIfExists(target);
+        } catch (IOException e) {
+            log.error("could not restore {} after a rejected edit", target, e);
+        }
+        reload();
+        return errors;
+    }
 
     /** Watches the policy directory and reloads on change. */
     public void watch() throws IOException {

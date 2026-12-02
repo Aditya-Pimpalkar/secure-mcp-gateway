@@ -12,6 +12,8 @@ java -cp gateway/target/gateway.jar dev.mcpgateway.tools.DevTokens init config/d
 
 export GATEWAY_DEV=${GATEWAY_DEV:-1}
 export GATEWAY_ADMIN_TOKEN=${GATEWAY_ADMIN_TOKEN:-dev-admin-token-change-me}
+# local only: lets the dashboard's policy playground save policies into policies/ (never set this on a shared host)
+export GATEWAY_POLICY_EDITS=${GATEWAY_POLICY_EDITS:-1}
 
 pids=()
 for s in fetch:9101 filesystem:9102 github:9103; do
