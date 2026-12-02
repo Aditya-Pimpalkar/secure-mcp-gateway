@@ -10,7 +10,8 @@
 # Production-like: USE_ACR=true builds images in Azure Container Registry; set GATEWAY_ISSUER, GATEWAY_AUDIENCE and
 # GATEWAY_JWKS_URL for Entra ID or Keycloak; USE_KEY_VAULT=true PERSIST_AUDIT=true ENABLE_LOGS=true add the paid
 # pieces. Optional: BUDGET_EMAIL, MONTHLY_BUDGET (default 1), IMAGE_TAG, DASHBOARD_PUBLIC (default true for the dev
-# issuer), GATEWAY_PUBLIC (default false for the dev issuer), ENABLE_REDIS.
+# issuer), GATEWAY_PUBLIC (default false for the dev issuer), ENABLE_REDIS. WHAT_IF=1 shows the changes without
+# making them (it still creates the empty resource group).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${AZ_RESOURCE_GROUP:?}" "${AZ_LOCATION:?}"
@@ -73,4 +74,9 @@ if [ "${USE_ACR:-false}" = true ]; then
   az acr build ${SUB[@]+"${SUB[@]}"} -r "$REG" -t "mcpgw-dashboard:$TAG" -f deploy/dashboard.Dockerfile . -o none
 fi
 
+if [ "${WHAT_IF:-}" = 1 ]; then
+  # dry run: validate and list what would be created, change nothing
+  az deployment group what-if ${SUB[@]+"${SUB[@]}"} -g "$AZ_RESOURCE_GROUP" -f infra/main.bicep -p "${params[@]}"
+  exit
+fi
 az deployment group create ${SUB[@]+"${SUB[@]}"} -g "$AZ_RESOURCE_GROUP" -f infra/main.bicep -p "${params[@]}" --query properties.outputs -o jsonc

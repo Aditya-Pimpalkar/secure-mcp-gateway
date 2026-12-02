@@ -49,7 +49,7 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 | FR-12 | Tool-description pinning; block or alert on change | P1 | Done |
 | FR-13 | OpenTelemetry traces and metrics per decision | P0 | Done |
 | FR-14 | Dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
-| FR-15 | One-command deployment; one identity per agent | P1 | Docker Compose and Azure Bicep done; Azure not yet deployed |
+| FR-15 | One-command deployment; one identity per agent | P1 | Done. Docker Compose; Azure Container Apps deployed as a free-tier public demo (Container Apps free grant only); paid pieces (ACR, Key Vault, Azure Files, Log Analytics, Redis) behind flags |
 | FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
 | FR-17 | Per-agent rate limits | P1 | Done |
 | FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
@@ -137,6 +137,7 @@ Two refinements came out of evaluation:
 | DD-13 | Pin tool descriptions by hash | Trust descriptions as served | Defends against tool poisoning |
 | DD-14 | Dashboard is a separate service; in a shared deployment policies change through Git, and the playground only simulates | Policy editing in the UI | Smaller attack surface; policy changes get review and history. Saving from the playground exists for local use only (`GATEWAY_POLICY_EDITS=1` on the gateway, refused by the dashboard in public mode) |
 | DD-15 | Private networking for MCP servers (compose internal network; Container Apps private ingress) | Public servers | Servers reachable only via the gateway |
+| DD-18 | Public demo on the free tier: public GHCR images, Container Apps secrets, no storage or logs, scale to zero, polling paused when idle | ACR, Key Vault, Azure Files, Log Analytics | A portfolio demo should cost nothing to keep up. The audit log on local disk resets on scale-down; that is acceptable for fake demo data and documented |
 | DD-16 | One decision core shared by the gateway, the playground and `policy test` | A separate simulator | A simulator that reimplements the rules drifts from them; sharing the code makes playground results trustworthy |
 | DD-17 | Helpful refusals name the allowed values | Rule ID only | An honest agent can correct itself instead of giving up. Cost: an injected agent also learns the allow-lists. Accepted, because the allow-lists, taint and private-data checks still hold whatever it learns; `refusals: minimal` turns hints off. Hints never suggest rewording private content |
 

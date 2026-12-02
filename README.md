@@ -3,6 +3,9 @@
 **A security checkpoint between AI agents and the tools they use.** It stops an agent from being tricked into
 misusing its tools, and shows exactly why it stepped in.
 
+**Live demo:** https://dashboard.politebeach-7c49b2cb.eastus.azurecontainerapps.io (fake data only; the first
+visit after a quiet spell takes a few seconds while it wakes up).
+
 ## In plain words
 
 AI agents can now *act*: read web pages, open files, file tickets. They do it through tool plug-ins that follow
@@ -296,19 +299,36 @@ cases:
 
 ## Deploy to Azure
 
-`infra/main.bicep` deploys to Azure Container Apps:
-- MCP servers with internal-only ingress, so agents can reach them only through the gateway.
-- The gateway as the only public endpoint.
-- Secrets in Key Vault, read through a managed identity.
-- The audit log on Azure Files.
-- Scale to zero and a budget alert.
-- Optional Redis for more than one gateway replica.
+`infra/main.bicep` deploys to Azure Container Apps. The MCP servers have internal-only ingress, so agents reach
+them only through the gateway, and the gateway's admin API is an internal-only port.
 
-Policies are baked into the gateway image (`deploy/gateway.Dockerfile`), so a policy change is a pull request and
-a new image. `scripts/deploy-azure.sh` builds the images in ACR and deploys, and `.github/workflows/deploy-azure.yml`
-does the same from GitHub with OIDC sign-in. With Entra ID, the agent ID is the app (client) ID, so name each
-policy's `agent` after it. The template compiles and lints clean, and the cloud image was started locally against
-Entra's JWKS; it hasn't been deployed to a subscription yet.
+**Free-tier demo (the default, and how the live demo runs).** Only Container Apps' monthly free grant is used
+(180,000 vCPU-seconds, 360,000 GiB-seconds and 2 million requests per subscription):
+- Images come from GitHub Container Registry (public, free), built by `.github/workflows/images.yml` on every push.
+- Secrets are Container Apps secrets; the dev issuer's public key is mounted from one.
+- No Container Registry, Key Vault, storage account or Log Analytics (use `az containerapp logs show` instead).
+- Every app scales to zero after 2 minutes without traffic, and the public dashboard stops polling when its tab is
+  hidden or idle for 10 minutes, so a forgotten tab doesn't keep the apps awake.
+- A budget alert emails at 50%, 80% and 100% of $1 a month.
+- Only the dashboard is public, view-only; the gateway's MCP endpoint stays internal.
+
+Trade-offs: the audit log lives on the gateway's disk and resets when it scales to zero, and the first request
+after a quiet spell waits a few seconds for the apps to start.
+
+```bash
+AZ_SUBSCRIPTION="Azure for Students" AZ_RESOURCE_GROUP=mcpgw-demo AZ_LOCATION=eastus BUDGET_EMAIL=you@example.com scripts/deploy-azure.sh
+```
+
+Add `WHAT_IF=1` for a dry run. The script generates the secrets and a dev issuer key pair once into
+`config/cloud-keys/` (git-ignored, readable only by you) and reuses them; that key signs the demo button's token.
+
+**Production-like.** `USE_ACR=true`, `USE_KEY_VAULT=true`, `PERSIST_AUDIT=true` and `ENABLE_LOGS=true` add Azure
+Container Registry, Key Vault (read through a managed identity), an Azure Files share for the audit log, and Log
+Analytics; `ENABLE_REDIS=true` allows several gateway replicas. These cost money. For Entra ID set
+`GATEWAY_ISSUER`, `GATEWAY_AUDIENCE` and `GATEWAY_JWKS_URL`; the agent ID is then the app (client) ID, so name
+each policy's `agent` after it. Policies are baked into the gateway image (`deploy/gateway.Dockerfile`), so a
+policy change is a pull request and a new image. `.github/workflows/deploy-azure.yml` deploys from GitHub with
+OIDC sign-in.
 
 ## Roadmap
 
