@@ -1,6 +1,7 @@
 # secrets and local state
 .env
 config/dev-keys/
+config/cloud-keys/
 /data/
 *.log
 

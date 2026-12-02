@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Secure MCP Gateway</title>
   <meta name="description" content="A security checkpoint between AI agents and their tools: it blocks tool calls an agent was tricked into making, and shows why.">
-  <link rel="stylesheet" href="styles.css?v=4">
-  <script src="app.js?v=4" defer></script>
+  <link rel="stylesheet" href="styles.css?v=5">
+  <script src="app.js?v=5" defer></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -33,6 +33,7 @@
       <p class="sidebar-note">The playground only simulates. Live rules change through files and code review (or the playground's Save button when you run it locally).</p>
     </nav>
     <main id="main" tabindex="-1">
+      <p id="paused" class="panel note" role="status" hidden>Live updates are paused to save resources. Click or press any key to resume.</p>
       <div id="view"></div>
     </main>
   </div>

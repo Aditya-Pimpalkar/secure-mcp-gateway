@@ -48,9 +48,31 @@ function setView(...kids) {
   $view.replaceChildren(...kids.flat(Infinity).filter(k => k !== null && k !== undefined && k !== false));
 }
 
+// Polling stops while the tab is hidden and, on the public demo, after 10 minutes without input: every poll
+// keeps the hosted apps awake, and they only cost nothing while asleep.
+const IDLE_MS = 10 * 60 * 1000;
+let lastInput = Date.now();
+function polling() {
+  if (document.hidden) return false;
+  return !config.public || Date.now() - lastInput < IDLE_MS;
+}
+function noteInput() {
+  const wasPaused = !polling();
+  lastInput = Date.now();
+  const banner = document.getElementById("paused");
+  if (banner) banner.hidden = true;
+  if (wasPaused && !document.hidden) route();
+}
+for (const ev of ["pointerdown", "keydown", "wheel", "touchstart"]) addEventListener(ev, noteInput, { passive: true });
+document.addEventListener("visibilitychange", () => { if (!document.hidden) noteInput(); });
+
 function every(ms, fn) {
   fn();
-  timers.push(setInterval(fn, ms));
+  timers.push(setInterval(() => {
+    if (polling()) return fn();
+    const banner = document.getElementById("paused");
+    if (banner && !document.hidden) banner.hidden = false;
+  }, ms));
 }
 
 function announce(text) {
@@ -946,7 +968,7 @@ async function start() {
   const pill = document.getElementById("mode-pill");
   if (config.public) { pill.hidden = false; pill.textContent = "Public demo · view-only"; }
   window.addEventListener("hashchange", route);
-  setInterval(pollApprovalCount, 3000);
+  setInterval(() => { if (polling()) pollApprovalCount(); }, 3000);
   pollApprovalCount();
   route();
 }

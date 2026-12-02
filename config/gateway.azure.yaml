@@ -10,7 +10,9 @@ auth:
   # so name each policy's `agent` after it.
   issuer: ${GATEWAY_ISSUER}
   audience: ${GATEWAY_AUDIENCE}
-  jwks_url: ${GATEWAY_JWKS_URL}
+  # Set one: a JWKS URL (Entra ID, Keycloak), or a JWKS file (the bundled dev issuer, mounted from a secret).
+  jwks_url: ${GATEWAY_JWKS_URL:-}
+  jwks_file: ${GATEWAY_JWKS_FILE:-}
   agent_claims: [azp, client_id, appid]
 
 policies_dir: /app/policies
