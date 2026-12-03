@@ -366,3 +366,7 @@ This is a practical boundary gateway, not a new research method. The neighbours:
   an experimental Agent Framework feature) enforce information flow inside the agent's planner, with integrity and
   confidentiality labels. This project applies the same two halves at the network boundary, for any MCP client and
   with no agent code changes.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
