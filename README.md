@@ -158,7 +158,9 @@ aren't published yet, because they need a paid API.
 **Load test** ([eval/results/loadtest.json](eval/results/loadtest.json)): 6,176 calls/s through the gateway with 64
 concurrent sessions and no errors. Gateway overhead was p50 0.10 ms, p95 2.72 ms, p99 6.2 ms, against targets of
 500 calls/s and p95 under 20 ms. One 8-core laptop ran the load generator, the gateway and an instant stub MCP server
-in one JVM, and sessions carried real taint state. CI fails if a 10-second run misses the targets.
+in one JVM, and sessions carried real taint state. CI fails if a 10-second run misses the targets twice
+in a row; it runs two sessions per runner core, because with more sessions than cores the delay measured is calls
+waiting for a CPU on the shared runner, not gateway work.
 
 ## What it does
 
