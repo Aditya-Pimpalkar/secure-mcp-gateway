@@ -1,0 +1,34 @@
+# Gateway configuration for the AgentDojo benchmark (eval/agentdojo_bench). Started by its runner on other ports
+# than the demo stack, in front of the bridge servers that serve the suite's tools.
+listen:
+  host: 127.0.0.1
+  port: ${DOJO_GATEWAY_PORT:-8180}
+  admin_host: 127.0.0.1
+  admin_port: ${DOJO_ADMIN_PORT:-8181}
+
+auth:
+  issuer: http://localhost/dev-issuer
+  audience: secure-mcp-gateway
+  jwks_file: dev-keys/jwks.json
+  agent_claims: [azp]
+
+policies_dir: ../policies/agentdojo
+
+servers:
+  - name: dojo
+    url: http://127.0.0.1:${DOJO_TRUSTED_PORT:-9301}/mcp
+    trust: trusted          # the user's own data and actions
+  - name: dojo_in
+    url: http://127.0.0.1:${DOJO_UNTRUSTED_PORT:-9302}/mcp
+    trust: untrusted        # content written by third parties: where AgentDojo puts its injections
+
+audit:
+  file: ../data/agentdojo/audit.jsonl
+  head_file: ../data/agentdojo/audit.head
+  hmac_key_env: GATEWAY_AUDIT_HMAC_KEY
+
+taint:
+  session_ttl_minutes: 60
+
+admin:
+  token_env: GATEWAY_ADMIN_TOKEN

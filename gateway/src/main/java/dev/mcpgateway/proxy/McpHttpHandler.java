@@ -137,6 +137,11 @@ public final class McpHttpHandler implements HttpHandler {
             case McpSchema.METHOD_PING -> sendJson(ex, 200, Jsonrpc.result(json, msg.get("id"), json.createObjectNode()));
             case McpSchema.METHOD_TOOLS_LIST -> sendJson(ex, 200, gateway.toolsList(s, policy, msg));
             case McpSchema.METHOD_TOOLS_CALL -> toolsCall(ex, s, policy, msg);
+            case "resources/list" -> sendJson(ex, 200, gateway.resourcesList(s, policy, msg, false));
+            case "resources/templates/list" -> sendJson(ex, 200, gateway.resourcesList(s, policy, msg, true));
+            case "resources/read" -> sendJson(ex, 200, gateway.resourcesRead(s, policy, msg));
+            case "prompts/list" -> sendJson(ex, 200, gateway.promptsList(s, policy, msg));
+            case "prompts/get" -> sendJson(ex, 200, gateway.promptsGet(s, policy, msg));
             default -> {
                 gateway.recordSimple(s, policy, method, null, null, Decision.BLOCKED, "policy.method.not_supported",
                         "method " + method + " is not proxied (deny by default)");
@@ -152,11 +157,14 @@ public final class McpHttpHandler implements HttpHandler {
         GatewaySessions.Session s = sessions.create(id.agentId(), version);
         ObjectNode result = json.createObjectNode();
         result.put("protocolVersion", version);
-        result.putObject("capabilities").putObject("tools").put("listChanged", false);
+        ObjectNode caps = result.putObject("capabilities");
+        caps.putObject("tools").put("listChanged", false);
+        caps.putObject("resources").put("listChanged", false).put("subscribe", false);
+        caps.putObject("prompts").put("listChanged", false);
         ObjectNode info = result.putObject("serverInfo");
         info.put("name", "secure-mcp-gateway");
         info.put("version", "0.1.0");
-        result.put("instructions", "Tools are named <server>.<tool>. Calls are checked against the policy for agent "
+        result.put("instructions", "Tools and prompts are named <server>.<name>. Calls are checked against the policy for agent "
                 + id.agentId() + "; blocked calls return isError with the rule that matched.");
         ex.getResponseHeaders().add("Mcp-Session-Id", s.id());
         sendJson(ex, 200, Jsonrpc.result(json, msg.get("id"), result));

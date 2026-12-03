@@ -40,6 +40,38 @@
     },
     "mode": { "enum": ["enforce", "shadow"] },
     "refusals": { "enum": ["helpful", "minimal"] },
+    "outputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "secrets": { "enum": ["off", "flag", "redact", "block", false] },
+        "injection": { "enum": ["off", "flag", "block", false] }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["server"],
+        "properties": {
+          "server": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" },
+          "uri_prefix": { "type": "string", "minLength": 1 },
+          "confidential": { "type": "boolean" }
+        }
+      }
+    },
+    "prompts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[A-Za-z0-9_-]+\\.[^\\s]+$" }
+        }
+      }
+    },
     "approval": {
       "type": "object",
       "additionalProperties": false,
@@ -62,6 +94,7 @@
         "on_taint": { "enum": ["block", "require_approval", "flag"] },
         "sink": { "type": "boolean" },
         "on_leak": { "enum": ["block", "require_approval", "flag"] },
+        "untrusted_fields": { "type": "array", "items": { "type": "string", "minLength": 1 }, "uniqueItems": true },
         "args": {
           "type": "object",
           "additionalProperties": { "$ref": "#/$defs/arg" }

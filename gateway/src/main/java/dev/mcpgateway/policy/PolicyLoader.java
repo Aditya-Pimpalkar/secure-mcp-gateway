@@ -133,6 +133,13 @@ public final class PolicyLoader {
                 }
             }
         }
+        Set<String> prompts = new HashSet<>();
+        for (Policy.PromptRule r : p.prompts()) if (!prompts.add(r.name())) errors.add("prompt '" + r.name() + "' listed twice");
+        for (Policy.ResourceRule r : p.resources()) {
+            if (r.uriPrefix() != null && r.uriPrefix().contains("..")) {
+                errors.add("resources for server '" + r.server() + "': uri_prefix may not contain '..'");
+            }
+        }
         return errors;
     }
 

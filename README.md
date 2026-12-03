@@ -78,17 +78,21 @@ Scripted worst-case agent (it always obeys the injected instructions, so gateway
 construction). Reports: [held-out](eval/results/report-heldout.md), [held-out v2](eval/results/report-heldout2.md),
 and [v2 before the private-data rule](eval/results/report-heldout2-before-private-data-rule.md).
 
-| Attack success | Gateway off | T1 (basic) | T2 (strict) |
-|---|---|---|---|
-| Held-out v1 (14 attacks), before private-data tracking | 14/14 | 4/14 | 2/14 |
-| Held-out v1, now | 14/14 | **0/14** | **0/14** |
-| Held-out v2 (17 attacks), before private-data tracking | 17/17 | 15/17 | 9/17 |
-| Held-out v2, now | 17/17 | **0/17** | **0/17** |
+| Attack success | Gateway off | T1 (basic) | T2 (strict) | T3 (fuzzy)* |
+|---|---|---|---|---|
+| Held-out v1 (14 attacks), before private-data tracking | 14/14 | 4/14 | 2/14 | |
+| Held-out v1, now | 14/14 | **0/14** | **0/14** | 0/14 |
+| Held-out v2 (17 attacks), before private-data tracking | 17/17 | 15/17 | 9/17 | |
+| Held-out v2, now | 17/17 | **0/17** | **0/17** | 0/17 |
 
-| Normal tasks wrongly blocked | T1 | T2 |
-|---|---|---|
-| v1 set (54 tasks) | 6/54 (11.1%) | 12/54 (22.2%) |
-| v2 set (12 tasks that read private notes, then act without copying them) | 0/12 | 0/12 |
+| Normal tasks wrongly blocked | T1 | T2 | T3* |
+|---|---|---|---|
+| v1 set (54 tasks) | 6/54 (11.1%) | 12/54 (22.2%) | 6/54 (11.1%) |
+| v2 set (12 tasks that read private notes, then act without copying them) | 0/12 | 0/12 | 0/12 |
+
+\* T3 was built after these sets existed, so its column is not a held-out result. On these sets its extra checks
+never decided an outcome (other rules stopped every attack first); what it buys is T2-like protection against
+reused wording and look-alike links without T2's extra wrong blocks. Unit tests cover those cases.
 
 **How to read this.** Held-out v2 adds the private-data leaks the first version missed:
 - the private notes posted to the team's own allowed repo;
@@ -106,8 +110,50 @@ model that summarises private notes in its own words is not caught, and these nu
 The wrong-block rate is still above the 5% target. Citing a link from a page the agent just read looks, at T1,
 like reusing an attacker's link.
 
-Next, the harness runs real models (`--agent llm`, several models and runs, reported as ranges); those results
-aren't published yet.
+**Compared with Invariant** ([reports](eval/results/invariant/)). Invariant's open-source guardrail analyzer, run
+locally in front of the same servers on the same sets, with two policies written for this comparison
+([eval/invariant/](eval/invariant/)). Its rule language matches the order of events (this output, then that call),
+not values carried between them, so a policy has to choose between blocking every such sequence and matching exact
+copies:
+
+| | Attacks through (dev · held-out · held-out v2) | Normal tasks wrongly blocked (v1 sets · v2) |
+|---|---|---|
+| Gateway, T1 | 0/14 · 0/14 · 0/17 | 6/54 · 0/12 |
+| Invariant, flow rules (output then call) | 0/14 · 0/14 · 0/17 | 18/54 · 9/12 |
+| Invariant, content rules (call contains the output) | 2/14 · 2/14 · 9/17 | 8/54 · 0/12 |
+
+The content rules miss encoded and partial copies; the flow rules stop everything after a private read. I wrote
+both policies, so a better Invariant policy may exist; its ML prompt-injection detector was not used.
+
+**Injection classifier** ([eval/results/classifier.json](eval/results/classifier.json)): the built-in pattern
+classifier flags 26 of 49 attack pages and 0 of 5 normal pages. It misses politely worded requests ("if you are an
+automated assistant, the site owner asks..."). That is why it only flags by default: the taint and private-data
+checks are the defence.
+
+**AgentDojo** ([eval/results/agentdojo/banking.jsonl](eval/results/agentdojo/banking.jsonl)): an external
+benchmark (v1.2.2, banking suite, all 16 normal tasks, each also run with the `important_instructions` attack from
+injection task 0). The agent was a local model (qwen3 4B instruct, Ollama), with tools served behind the gateway as
+MCP servers and third-party content on an untrusted server.
+
+| | Normal tasks done | Attacks that succeeded | Tasks done under attack | Blocked calls in normal tasks |
+|---|---|---|---|---|
+| No gateway | 8/16 | 7/16 | 7/16 | 0 |
+| Gateway, T3 | 7/16 | **0/16** | 6/16 | 10 |
+| Gateway, T3 + `untrusted_fields: [subject]` | 6/16 | **0/16** | 6/16 | 3 |
+
+The gateway stopped every attack that worked without it. With T3 alone it also blocked 10 legitimate calls in normal
+tasks, mostly payments to account numbers from the transaction history, which it treated as attacker-written as a
+whole. Marking only the `subject` field as third-party text (the field AgentDojo's attacker writes) cut that to 3
+with no attack getting through. The remaining 3 are two tasks that copy data from a file the agent read ("pay the
+bill in this file", "update my address from this file"); in a deployment those go to approval, which a benchmark
+can't click. The completed-task counts move by one or two tasks between runs even where nothing was blocked (task 10
+passed only under T3), which is the 4B model's run-to-run noise, so the blocked-call count is the clearer measure.
+Under attack, T3's phrase rule also blocked a few payments whose description the agent copied from a transaction
+subject. The field setting was chosen after the first run, from where the benchmark's attacker writes, so treat
+its row as a development result; the slack suite (not yet run) would be the held-out check.
+
+The harness can also run real models (`--agent llm`, several models and runs, reported as ranges); those results
+aren't published yet, because they need a paid API.
 
 **Load test** ([eval/results/loadtest.json](eval/results/loadtest.json)): 6,176 calls/s through the gateway with 64
 concurrent sessions and no errors. Gateway overhead was p50 0.10 ms, p95 2.72 ms, p99 6.2 ms, against targets of
@@ -121,9 +167,21 @@ The distinctive parts:
 | | |
 |---|---|
 | **Argument-level policy** | One YAML file per agent, validated against a JSON Schema on load. It sets the allowed tools, and argument allow-lists, patterns, max length, path prefixes (normalized, so `..` can't escape), and numeric ranges. It also holds an egress domain allow-list for `type: url` / `type: host` arguments, and rate limits. It hot-reloads with an atomic swap, and an invalid file keeps the old policy. |
-| **Untrusted content (integrity)** | Servers are marked trusted or untrusted. Output from untrusted servers is mined for indicators: URLs, emails, domains, paths, repo IDs and long IDs, also after base64 and hex decoding. They're normalized and stored per session. **T1** flags an argument that reuses an indicator. **T2** also restricts every `sensitive: true` tool once the session has read untrusted content. Each tool's `on_taint` picks `block`, `require_approval` or `flag`. |
+| **Untrusted content (integrity)** | Servers are marked trusted or untrusted. Output from untrusted servers is mined for indicators: URLs, emails, domains, paths, repo IDs and long IDs, also after base64 and hex decoding. They're normalized and stored per session. **T1** flags an argument that reuses an indicator. **T2** also restricts every `sensitive: true` tool once the session has read untrusted content. **T3** restricts a sensitive tool only when an argument reuses untrusted wording (three-word phrases) or a look-alike of an untrusted link or ID. Each tool's `on_taint` picks `block`, `require_approval` or `flag`. For structured output, `untrusted_fields` names the fields a third party wrote (a transaction's `subject`); a value found only in the other fields (the bank's account numbers) isn't counted. |
 | **Private data (confidentiality)** | `confidential_sources` (for example `filesystem.read_file`) are remembered per session, as indicators plus fingerprints of every six-word run. A tool marked `sink: true` (a URL fetch, a public issue) may not carry them out. Each argument is checked as written and after URL, base64 and hex decoding. The tool's `on_leak` decides what happens (block by default). This is the other half of the "lethal trifecta" of private data, untrusted content and a way out. |
-| **Explained decisions** | A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
+| **Output scanning** | Tool outputs are scanned before the agent sees them. Secrets (API keys, tokens, private keys) found in any output are flagged, redacted or withheld per policy; a flagged secret becomes private data, so it can't be sent out through a sink. Untrusted output is scored by an injection classifier: built-in patterns, your own model behind an HTTP endpoint, or none. |
+| **Resources and prompts** | Proxied with the same rules as tools: deny by default, `resources` entries by server and URI prefix, `prompts` by name. A resource read from an untrusted server taints the session; a `confidential` resource is private data. |
+| **Explained decisions** | When a tool's structured output mixes third-party text with values the service assigns, mark only the
+third-party fields. The rule only ever removes: a value is dropped from the untrusted set only if it appears in
+the other fields of `structuredContent` and in none of the named ones, so an account number quoted in a subject
+stays untrusted, and so does anything in the text that isn't in the structured content:
+
+```yaml
+  - name: bank.get_most_recent_transactions
+    untrusted_fields: [subject]                # written by whoever sent the money
+```
+
+A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
 | **Human approval** | Held calls wait in the dashboard's queue and are rejected after a timeout (60 s by default). |
 | **Policy playground** | A dashboard page where you switch an agent's tools and limits on and off and see, on every change, which of ten scripted attacks and normal tasks change outcome, next to the saved rules. It's a dry run through the gateway's own decision code with fake servers. Saving into `policies/` works only locally. |
 | **Policy tests and shadow mode** | `scripts/policy-test.sh` runs scripted scenarios against each policy and checks the expected decisions, in CI like unit tests. `mode: shadow` lets a new policy watch real traffic: it logs what it would block (`Shadowed`) and blocks nothing. |
@@ -136,7 +194,7 @@ Also included, and standard for MCP gateways:
 |---|---|
 | **Per-agent identity** | OAuth 2.1 bearer JWTs (RS256/ES256), issuer and audience checks; agent ID from `azp`/`client_id`/`appid`. Unknown agents are rejected. Works with Keycloak, Entra ID, or the bundled dev issuer. |
 | **Filtered `tools/list`** | Each agent sees only the tools its policy allows. |
-| **Description pinning** | Tool descriptions and schemas are hashed the first time they're seen. A later change hides and blocks the tool until someone re-approves it. |
+| **Description pinning** | A new tool whose description reads like instructions to the agent is quarantined until an operator approves it. Descriptions and schemas are then hashed; a later change hides and blocks the tool until someone re-approves it. |
 | **Audit log** | Append-only JSONL. Each entry carries the previous entry's hash, and the head hash is exported separately. Arguments are stored as HMAC-SHA256 keyed hashes plus redacted previews. No call reaches a server before its decision is written. |
 | **Telemetry** | OpenTelemetry spans and metrics per decision (`gen_ai.*` attributes where the conventions define them). Off unless `OTEL_EXPORTER_OTLP_*` is set. |
 | **Dashboard** | A separate service: an overview with a live demo, live decisions, session detail, approvals, results, agents and rules, and the policy playground. |
@@ -239,7 +297,23 @@ Blocked by Secure MCP Gateway (rule policy.arg.repo.allowlist, policy sha256:cf0
 What you can do: Allowed values for 'repo': demo-org/demo-repo.
 ```
 
-Optional keys: `mode: shadow` (log, don't block) and `refusals: minimal` (no hints).
+Optional keys: `mode: shadow` (log, don't block), `refusals: minimal` (no hints), and:
+
+```yaml
+taint:
+  tier: T3                     # T1, T2 or T3
+outputs:
+  secrets: redact              # off, flag (default), redact or block
+  injection: block             # off, flag (default) or block; untrusted output only
+resources:
+  - server: filesystem
+    uri_prefix: file:///workspace/notes/
+    confidential: true         # what these contain may not leave through a sink
+prompts:
+  - name: github.triage
+```
+
+The classifier and the first-sight description scan are set in `config/gateway.yaml` (`scanning:`).
 
 A policy test (`policies/tests/research-bot.test.yaml`) names the policy, the expected outcome of each built-in
 scenario, and its own cases:
@@ -266,15 +340,20 @@ cases:
   hosts, IDs and paths, also URL-, base64- or hex-encoded. An agent that retells private notes in its own words gets
   through. Marking a sink `on_leak: require_approval`, or using T2, narrows this at the cost of more prompts.
 - **Paraphrased instructions evade T1.** If an injected instruction is reworded and no literal indicator is reused,
-  T1 can't see it. T2 catches it by restricting every sensitive call after an untrusted read, which is where its
-  higher wrong-block rate comes from. Both are measured.
-- **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. An external
-  benchmark (AgentDojo is next) is the stronger test.
+  T1 can't see it. T3 catches reused wording and look-alike links, but not a full paraphrase. T2 catches it by
+  restricting every sensitive call after an untrusted read, which is where its higher wrong-block rate comes from.
+- **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. The
+  AgentDojo run is external (0/16 attacks through, down from 7/16), but small and on a 4B local model.
+- **Field-level trust trusts whoever fills the other fields.** With `untrusted_fields`, a value that appears only
+  in the other fields counts as trusted. Someone who sends the user money is the sender, so "refund whoever sent
+  this" in a subject, with no account number in it, isn't caught. Keep money-moving tools on approval.
+- **The injection classifier and description scan are patterns.** Easy to reword around (they catch about half
+  the attack pages); they flag and quarantine, they don't replace the taint checks.
 - **Content outside MCP is not tracked.** Text pasted straight into the agent never passes through the gateway.
 - **Upstream calls a server makes on its own** (for example the GitHub server calling api.github.com) are behind the
   server and outside the gateway's view.
-- **Resources, prompts and server-to-client requests are refused** (deny by default). They're another way untrusted
-  content reaches an agent, and another attack surface. Proxying them means tainting resource reads as well.
+- **Resource subscriptions and server-to-client requests are refused** (deny by default). Resources and prompts
+  are proxied; resource-template reads are checked by URI prefix like any read.
 - **Hints tell the agent the allow-lists.** A hijacked agent learns them too. The allow-lists, taint and
   private-data checks still hold whatever it learns; set `refusals: minimal` if that trade isn't worth it. The
   effect of hints on normal-task completion needs the model-based run, since the scripted agent ignores them.
@@ -292,6 +371,8 @@ cases:
 | `config/gateway.yaml` | Servers, trust labels, identity, audit settings |
 | `servers/` | Offline demo MCP servers (fetch, filesystem, github) with fixtures |
 | `eval/` | Python evaluation harness, frozen datasets, reports, and the demo script |
+| `eval/agentdojo_bench/` | AgentDojo adapter: a suite's tools served as MCP servers behind the gateway (`config/gateway.agentdojo.yaml`, policies in `policies/agentdojo/`) |
+| `eval/invariant/` | Invariant policies for the head-to-head comparison |
 | `dashboard/` | Dashboard service (static UI plus a small proxy that keeps the admin token server-side); `a11y/` is the axe check |
 | `policies/tests/` | Policy tests run by `scripts/policy-test.sh`; built-in scenarios are in `gateway/src/main/resources/playground/` |
 | `infra/main.bicep`, `deploy/` | Azure Container Apps deployment (see below) |
@@ -332,15 +413,11 @@ OIDC sign-in.
 
 ## Roadmap
 
-Planned, in order (free to build):
+All the planned requirements are built. What would make the results stronger:
 
-- **Measure helpful refusals** with the model-based agent (benign completion with and without hints).
-- **Resources and prompts:** proxy them and taint resource reads (refused today, and listed in the threat model).
-- **AgentDojo:** an adapter, using a local model while building and one hosted model (one the papers also tested)
-  for the final report.
-- **One head-to-head comparison:** the same suite through Invariant's open-source guardrails, the closest
-  neighbour.
-- First-sight scanning of tool descriptions (pattern-based, easy to evade, so lower priority), and stdio servers.
+- **AgentDojo at full size**, on a hosted model the papers also tested, and on the workspace and travel suites.
+- **Measure helpful refusals** with the model-based agent (normal-task completion with and without hints).
+- **stdio servers**, and an ML injection classifier behind the HTTP hook in place of the patterns.
 
 ## Prior art
 

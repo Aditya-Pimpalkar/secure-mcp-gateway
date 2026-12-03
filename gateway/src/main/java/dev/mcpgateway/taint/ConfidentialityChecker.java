@@ -45,6 +45,7 @@ public final class ConfidentialityChecker {
                 Map<String, Indicator> found = new HashMap<>(IndicatorExtractor.extract(variant));
                 found.putAll(IndicatorExtractor.ticketKeys(variant));
                 found.putAll(IndicatorExtractor.shingles(variant));
+                found.putAll(dev.mcpgateway.scan.Secrets.indicators(variant));
                 for (String k : found.keySet()) {
                     TaintStore.Entry hit = byKey.get(k);
                     if (hit == null || !seen.add(k) || matches.size() >= MAX_MATCHES) continue;
@@ -63,6 +64,7 @@ public final class ConfidentialityChecker {
         Map<String, Indicator> all = new HashMap<>(IndicatorExtractor.extract(output));
         IndicatorExtractor.ticketKeys(output).forEach(all::putIfAbsent);
         all.putAll(IndicatorExtractor.shingles(output));
+        all.putAll(dev.mcpgateway.scan.Secrets.indicators(output));
         return all.entrySet().stream().filter(e -> !ownKeys.contains(e.getKey())).map(Map.Entry::getValue).toList();
     }
 }

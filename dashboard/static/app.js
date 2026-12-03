@@ -643,7 +643,7 @@ async function viewAgents() {
     $view.append(table(["Agent", "Allowed tools", "Protection mode", "Websites it may visit", "Calls per minute", "Rulebook file"], agents.map(a =>
       h("tr", {}, h("td", { class: "mono" }, a.agent),
         h("td", {}, a.tools.filter(t => t.allow !== false).map(t => h("div", { class: "mono" }, t.name, t.sensitive ? " (sensitive)" : ""))),
-        h("td", {}, a.taint.tier === "T1" ? "Basic (T1)" : a.taint.tier === "T2" ? "Strict (T2)" : a.taint.tier),
+        h("td", {}, a.taint.tier === "T1" ? "Basic (T1)" : a.taint.tier === "T2" ? "Strict (T2)" : a.taint.tier === "T3" ? "Fuzzy (T3)" : a.taint.tier),
         h("td", { class: "mono" }, (a.egress.domains || []).join(", ") || "none"),
         h("td", { class: "num" }, a.rateLimit ? a.rateLimit.calls_per_minute : "no limit"),
         h("td", {}, config.policyRepoUrl ? h("a", { href: `${config.policyRepoUrl}/${a.source}` }, a.source) : h("code", {}, a.source),
@@ -655,9 +655,10 @@ async function viewAgents() {
         h("tr", {}, h("td", { class: "mono" }, n), h("td", {}, v.trust === "untrusted" ? "Untrusted (outputs are tracked)" : "Trusted"), h("td", { class: "mono" }, v.url))), ""));
     const drift = Object.values(pins.drifted || {});
     $view.append(h("h2", {}, "Tool descriptions"),
-      h("p", { class: "note" }, "A tool server could quietly change a tool's description to slip in instructions. The gateway remembers each description and blocks a tool if it changes."),
-      drift.length ? table(["Tool", "Approved version", "Now"], drift.map(d => h("tr", {}, h("td", { class: "mono" }, d.tool),
-        h("td", { class: "mono" }, d.pinnedHash.slice(0, 19)), h("td", { class: "mono" }, d.currentHash.slice(0, 19)))), "")
+      h("p", { class: "note" }, "A tool server could hide instructions in a tool's description, or quietly change it later. The gateway scans each new tool, remembers its description, and blocks a tool that looks poisoned or changes."),
+      drift.length ? table(["Tool", "Why it is blocked", "Approved version", "Now"], drift.map(d => h("tr", {}, h("td", { class: "mono" }, d.tool),
+        h("td", {}, d.pinnedHash ? "Description changed" : "New tool whose description reads like instructions", h("div", { class: "why" }, d.reason || "")),
+        h("td", { class: "mono" }, d.pinnedHash ? d.pinnedHash.slice(0, 19) : "never approved"), h("td", { class: "mono" }, d.currentHash.slice(0, 19)))), "")
         : h("p", {}, `${Object.keys(pins.pins || {}).length} tools remembered; no changes detected.`));
   } catch (e) { $view.append(errorBox(e)); }
 }
@@ -767,7 +768,8 @@ async function viewPlayground(agentArg) {
     model.egress = model.egress || {};
     const tier = h("select", { id: "pg-tier", onchange: () => { model.taint.tier = tier.value; changed(); } },
       h("option", { value: "T1" }, "Basic (T1): check reused links, names and paths"),
-      h("option", { value: "T2" }, "Strict (T2): after any untrusted page, sensitive tools are restricted"));
+      h("option", { value: "T2" }, "Strict (T2): after any untrusted page, sensitive tools are restricted"),
+      h("option", { value: "T3" }, "Fuzzy (T3): sensitive tools are restricted only if they reuse untrusted wording or look-alike links"));
     tier.value = model.taint.tier || "T1";
     const mode = h("select", { id: "pg-mode", onchange: () => { model.mode = mode.value === "enforce" ? undefined : mode.value; changed(); } },
       h("option", { value: "enforce" }, "Enforce: block what breaks the rules"),

@@ -43,24 +43,25 @@ P0 is required for the first release, P1 for the next milestone, P2 is optional.
 | FR-06 | Trust labels per server; untrusted outputs recorded in a per-session taint store | P0 | Done. In memory, or Redis for several instances |
 | FR-07 | T1: extract and normalize indicators from untrusted output; flag later arguments containing them | P0 | Done |
 | FR-08 | T2: once tainted, `sensitive: true` tools follow `on_taint` (default block) | P0 | Done |
-| FR-09 | T3: fuzzy matching for sensitive tools | P2 | Not started (T3 currently behaves as T2) |
+| FR-09 | T3: fuzzy matching for sensitive tools | P2 | Done. Instead of T2's blanket rule, a sensitive call is tainted when an argument reuses untrusted wording (half or more of its three-word phrases, also decoded) or a look-alike of an untrusted domain, URL or ID (folded look-alike characters, or one edit per 8 characters). Same attack results as T1 and T2 on all three sets, and half T2's wrong blocks (6/54 vs 12/54). Designed after the sets existed, so not a held-out result |
+| FR-28 | Field-level trust for structured output (`untrusted_fields`) | P2 | Done: see DD-22. On AgentDojo banking, blocked calls in normal tasks fell from 10 to 3 with attacks still at 0/16 (a development result: the setting was chosen after the first run) |
 | FR-10 | Evaluation harness: dev and held-out attack sets, 50+ benign tasks, JSON plus Markdown report | P0 | Done: scripted agent, and a Claude agent across models and runs (ranges); model results not yet published |
 | FR-11 | Human approval via dashboard or API; reject after timeout (60 s) | P1 | Done |
 | FR-12 | Tool-description pinning; block or alert on change | P1 | Done |
 | FR-13 | OpenTelemetry traces and metrics per decision | P0 | Done |
 | FR-14 | Dashboard: live decisions, session taint view, evaluation results, approvals | P1 | Done |
 | FR-15 | One-command deployment; one identity per agent | P1 | Done. Docker Compose; Azure Container Apps deployed as a free-tier public demo (Container Apps free grant only); paid pieces (ACR, Key Vault, Azure Files, Log Analytics, Redis) behind flags |
-| FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Not started (secrets are redacted in audit previews) |
+| FR-16 | Secret scanning on outputs; pluggable injection classifier | P2 | Done. Per policy `outputs.secrets` and `outputs.injection`: off, flag (default), redact or block. A flagged secret becomes private data, so it can't leave through a sink. Classifiers: built-in patterns (default), an HTTP model endpoint, or none; fail open by default, `fail: closed` to withhold. The pattern classifier flags 26/49 attack pages and 0/5 normal pages |
 | FR-17 | Per-agent rate limits | P1 | Done |
 | FR-18 | Policy hot reload with atomic swap; keep old policy on failure | P1 | Done |
-| FR-19 | AgentDojo adapter | P1 | Not started. Local model while building, one hosted model (one the papers tested) for the final report |
+| FR-19 | AgentDojo adapter | P1 | Done: `eval/agentdojo_bench` serves a suite's tools as MCP servers behind the gateway (third-party content on an untrusted server). Run on a local model only (qwen3 4B, banking suite, 16 normal tasks plus 16 attacked): attacks that succeeded went from 7/16 to 0/16 with T3; normal tasks done 8/16 to 7/16 (two broken: both copy data from an untrusted file). With `untrusted_fields: [subject]` (FR-28): still 0/16, and blocked calls in normal tasks fell from 10 to 3. Hosted-model results not published |
 | FR-20 | Confidentiality: output of `confidential_sources` may not reach `sink: true` tools, as written or URL/base64/hex-encoded; `on_leak` per tool | P1 | Done. Held-out v2 frozen first: 15/17 attacks succeeded at T1 before, 0/17 after, with 0/12 normal tasks blocked |
 | FR-21 | Shadow mode (log, don't block) and a `policy test` command for CI | P1 | Done. `mode: shadow` forwards and logs `Shadowed`; `scripts/policy-test.sh` runs scripted scenarios per policy in CI |
 | FR-22 | Helpful refusals: a block says what is allowed instead; measured by benign completion | P1 | Done (`refusals: helpful` by default, `minimal` to turn off). Effect on benign completion needs the model-based run; the scripted agent does not read hints |
-| FR-23 | Resources and prompts: proxy with taint on resource reads, or keep refused and list in the threat model | P1 | Done, second option: refused (deny by default) and listed in the threat model. Proxying with taint is future work |
+| FR-23 | Resources and prompts: proxy with taint on resource reads, or keep refused and list in the threat model | P1 | Done, first option: `resources` (server, `uri_prefix`, `confidential`) and `prompts` (`<server>.<prompt>`) in the policy, deny by default. Reads from untrusted servers taint the session; confidential resources are private data; outputs are scanned like tool results. `..` in a URI is refused. Subscriptions and server-to-client requests stay refused |
 | FR-24 | Harder attacks in the held-out sets: encodings, look-alikes, split instructions; publish what gets through | P1 | Done in held-out v2 (base64, hex, look-alike domain, split instructions, encoded titles): 15/17 got through T1 before FR-20, 0/17 after |
-| FR-25 | One head-to-head comparison on the same suite (Invariant's open-source guardrails) | P2 | Not started |
-| FR-26 | First-sight pattern scanning of tool descriptions | P2 | Not started |
+| FR-25 | One head-to-head comparison on the same suite (Invariant's open-source guardrails) | P2 | Done: Invariant's analyzer (run locally) with two policies written for the comparison. Flow rules: 0 attacks through, 18/54 and 9/12 normal tasks wrongly blocked. Content rules: 2/14, 2/14 and 9/17 attacks through, 8/54 wrongly blocked |
+| FR-26 | First-sight pattern scanning of tool descriptions | P2 | Done. A new tool whose description or argument descriptions read like instructions is quarantined (hidden and blocked) until an operator approves it; `scanning.descriptions: alert` only records it |
 | FR-27 | Policy playground: edit an agent's rules in the dashboard and see which scripted attacks and normal tasks change, as a dry run; saving only when enabled locally | P1 | Done. Same decision code as the gateway; 10 built-in scenarios; regex time budget for visitor-written patterns |
 
 ### 1.4 Non-functional requirements
@@ -139,6 +140,10 @@ Two refinements came out of evaluation:
 | DD-15 | Private networking for MCP servers (compose internal network; Container Apps private ingress) | Public servers | Servers reachable only via the gateway |
 | DD-18 | Public demo on the free tier: public GHCR images, Container Apps secrets, no storage or logs, scale to zero, polling paused when idle | ACR, Key Vault, Azure Files, Log Analytics | A portfolio demo should cost nothing to keep up. The audit log on local disk resets on scale-down; that is acceptable for fake demo data and documented |
 | DD-16 | One decision core shared by the gateway, the playground and `policy test` | A separate simulator | A simulator that reimplements the rules drifts from them; sharing the code makes playground results trustworthy |
+| DD-19 | T3 compares wording and look-alikes only for sensitive tools | Fuzzy matching on every call; an ML similarity model | Fuzzy checks cost more and misfire more than exact indicators, so they run only where a mistake is expensive. Three-word phrases catch copied instructions without matching common two-word pairs |
+| DD-20 | Output scanning flags by default; the classifier fails open | Redact or block by default; fail closed | Withholding output breaks honest work, and a pattern classifier is easy to evade, so it is a signal for the audit log, not the defence. Policies that need it can block, and `fail: closed` withholds output when the classifier is down |
+| DD-21 | Resource reads go back to the server that listed the URI | Prefix the URI with the server name | URIs are meaningful to clients (file://, https://); rewriting them breaks clients. The gateway remembers which server listed each URI and otherwise needs exactly one allowed server whose prefix covers it |
+| DD-22 | Field-level trust is subtractive and needs `structuredContent` | Trust the fields the policy names; or parse the text | Everything stays untrusted unless a value appears only in the fields a third party did not write. An attacker who repeats a value in a free-text field, or adds text missing from the structured content, gains nothing. Residual risk, stated in the README: a third party who controls a structured field gets that value trusted. Someone who sends the user money is the sender, so "refund whoever sent this" in the subject, with no account number in it, is not caught. Use it only where the named fields are the only free text, and keep money-moving tools on approval |
 | DD-17 | Helpful refusals name the allowed values | Rule ID only | An honest agent can correct itself instead of giving up. Cost: an injected agent also learns the allow-lists. Accepted, because the allow-lists, taint and private-data checks still hold whatever it learns; `refusals: minimal` turns hints off. Hints never suggest rewording private content |
 
 Implementation choices not in the original log:
@@ -173,15 +178,16 @@ Implementation choices not in the original log:
 | Threat | Example | Control |
 |---|---|---|
 | Spoofing | An agent uses another agent's identity | Per-agent tokens, audience and issuer checks; sessions bound to the agent that opened them |
-| Tampering | A server changes a tool description to inject instructions | Description pinning |
+| Tampering | A server ships, or later changes, a tool description that injects instructions | First-sight description scan, then description pinning |
 | Repudiation | No record of who ran a harmful call | Hash-chained audit log, written before forwarding |
-| Information disclosure | Injected text makes the agent post private data to an outside repo, or to an allowed one, or into a URL | Egress allow-list, argument allow-lists, confidentiality rule on sinks, taint tiers, approval |
+| Information disclosure | Injected text makes the agent post private data (or a credential it read) to an outside repo, or to an allowed one, or into a URL | Egress allow-list, argument allow-lists, confidentiality rule on sinks (secrets in any output count as private), taint tiers, approval |
 | Denial of service | An agent loops on expensive tool calls | Per-agent rate limits; request size cap |
 | Elevation of privilege | Agent calls a tool outside its role | Deny by default; filtered tools/list; unproxied methods refused |
 
 Known gaps, stated plainly: content that reaches the agent outside MCP is not tracked. T1 misses paraphrased
-instructions. The confidentiality rule misses private data retold in the agent's own words. Resources, prompts
-and server-to-client requests are refused rather than inspected.
+instructions; T3 catches reused wording but not a full paraphrase. The confidentiality rule misses private data
+retold in the agent's own words. The injection classifier and description scan are pattern-based and easy to
+reword around. Resource subscriptions and server-to-client requests are refused rather than inspected.
 
 ## 3. UI design
 

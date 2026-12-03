@@ -21,6 +21,8 @@ public final class GatewaySessions {
         volatile Instant lastSeen = Instant.now();
         final Map<String, UpstreamClient.Session> upstream = new ConcurrentHashMap<>();
         final ReentrantLock upstreamLock = new ReentrantLock();
+        /** Which server listed each resource URI, so resources/read goes back to the same server. */
+        final Map<String, String> resourceServers = new ConcurrentHashMap<>();
 
         Session(String id, String agentId, String protocolVersion) {
             this.id = id;

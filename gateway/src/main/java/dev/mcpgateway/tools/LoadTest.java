@@ -82,7 +82,7 @@ public final class LoadTest {
                 new GatewayConfig.Auth(DevTokens.ISSUER, DevTokens.AUDIENCE, null, "keys/jwks.json", List.of("azp")),
                 "policies",
                 List.of(new GatewayConfig.Server("web", stubUrl, GatewayConfig.Trust.UNTRUSTED, null, 10)),
-                new GatewayConfig.Audit("audit.jsonl", "audit.head", "KEY"), null, null, new GatewayConfig.Admin("ADMIN"));
+                new GatewayConfig.Audit("audit.jsonl", "audit.head", "KEY"), null, null, new GatewayConfig.Admin("ADMIN"), null);
         String adminToken = UUID.randomUUID().toString();
         try (GatewayMain.Running gw = GatewayMain.start(cfg, dir,
                 loadEnv(adminToken))) {

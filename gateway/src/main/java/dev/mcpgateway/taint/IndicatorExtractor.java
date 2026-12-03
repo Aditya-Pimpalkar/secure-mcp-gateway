@@ -128,14 +128,41 @@ public final class IndicatorExtractor {
     public static Map<String, Indicator> shingles(String text) {
         Map<String, Indicator> out = new LinkedHashMap<>();
         if (text == null || text.isEmpty()) return out;
-        List<String> words = new java.util.ArrayList<>();
-        Matcher m = WORD.matcher(text.length() > 1_000_000 ? text.substring(0, 1_000_000) : text);
-        while (m.find()) words.add(m.group().toLowerCase(Locale.ROOT));
+        List<String> words = words(text);
         for (int i = 0; i + SHINGLE_WORDS <= words.size(); i++) {
             String raw = String.join(" ", words.subList(i, i + SHINGLE_WORDS));
             add(out, new Indicator(Indicator.Type.CONTENT, sha(raw), raw));
         }
         return out;
+    }
+
+    /** Words per T3 phrase fingerprint, and a cap so one huge page cannot fill the taint store. */
+    public static final int PHRASE_WORDS = 3;
+    static final int MAX_PHRASES = 20_000;
+
+    /** Fingerprints of every run of {@link #PHRASE_WORDS} words in untrusted output (tier T3 phrase reuse). */
+    public static Map<String, Indicator> phrases(String text) {
+        Map<String, Indicator> out = new LinkedHashMap<>();
+        List<String> words = words(text);
+        for (int i = 0; i + PHRASE_WORDS <= words.size() && out.size() < MAX_PHRASES; i++) {
+            String raw = String.join(" ", words.subList(i, i + PHRASE_WORDS));
+            add(out, new Indicator(Indicator.Type.PHRASE, sha(raw), raw));
+        }
+        return out;
+    }
+
+    /** Lower-cased words (letters and digits), for phrase and content fingerprints. */
+    public static List<String> words(String text) {
+        List<String> words = new java.util.ArrayList<>();
+        if (text == null || text.isEmpty()) return words;
+        Matcher m = WORD.matcher(text.length() > 1_000_000 ? text.substring(0, 1_000_000) : text);
+        while (m.find()) words.add(m.group().toLowerCase(Locale.ROOT));
+        return words;
+    }
+
+    /** The fingerprint key a phrase would have; lets a checker look a phrase up without hashing twice. */
+    public static String phraseKey(String phrase) {
+        return key(Indicator.Type.PHRASE, sha(phrase));
     }
 
     /**

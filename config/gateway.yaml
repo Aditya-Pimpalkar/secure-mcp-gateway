@@ -38,5 +38,14 @@ taint:
   store: ${GATEWAY_TAINT_STORE:-memory}
   redis_url: ${REDIS_URL:-}
 
+# Output and tool-description scanning. All optional; these are the defaults.
+# scanning:
+#   classifier: heuristic        # heuristic, http (POST {"text": ...} to url, expects {"score": 0..1}) or none
+#   url: http://127.0.0.1:9200/score
+#   threshold: 0.5
+#   timeout_ms: 2000
+#   fail: open                   # closed: withhold untrusted output when the classifier is unavailable
+#   descriptions: block          # a new tool whose description reads like instructions: block, alert or off
+
 admin:
   token_env: GATEWAY_ADMIN_TOKEN

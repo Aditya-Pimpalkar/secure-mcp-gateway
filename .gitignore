@@ -20,3 +20,4 @@ servers/fixtures/web/demo-site.local/eval/
 .vscode/
 .jqwik-database
 node_modules/
+eval/.venv-bench/

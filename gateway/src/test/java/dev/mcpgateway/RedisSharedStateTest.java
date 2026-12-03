@@ -95,7 +95,7 @@ class RedisSharedStateTest {
                 "policies",
                 List.of(new GatewayConfig.Server("web", upstream.url(), GatewayConfig.Trust.UNTRUSTED, null, 10)),
                 new GatewayConfig.Audit("audit.jsonl", "audit.head", "KEY"), null,
-                new GatewayConfig.TaintCfg(10, "redis", REDIS, null), new GatewayConfig.Admin("ADMIN"));
+                new GatewayConfig.TaintCfg(10, "redis", REDIS, null), new GatewayConfig.Admin("ADMIN"), null);
         return GatewayMain.start(cfg, d, Map.of("KEY", "0123456789abcdef0123456789abcdef", "ADMIN", "admin-token-0123456789"));
     }
 

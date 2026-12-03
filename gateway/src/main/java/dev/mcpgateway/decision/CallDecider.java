@@ -148,12 +148,25 @@ public final class CallDecider {
 
     // ------------------------------------------------------------------------------------------- what to remember
 
-    /** Indicators an untrusted output leaves behind (decoded forms too), minus what the agent itself supplied. */
+    /**
+     * Indicators an untrusted output leaves behind (decoded forms too), minus what the agent itself supplied.
+     * Three-word phrase fingerprints are kept as well, for tier T3.
+     */
     public static List<Indicator> untrustedIndicators(String output, String argsJson) {
+        return List.copyOf(untrustedIndicatorMap(output, argsJson).values());
+    }
+
+    /** As {@link #untrustedIndicators}, keyed by indicator key. */
+    public static Map<String, Indicator> untrustedIndicatorMap(String output, String argsJson) {
         Map<String, Indicator> found = new LinkedHashMap<>();
-        for (String variant : IndicatorExtractor.decodedVariants(output)) IndicatorExtractor.extract(variant).forEach(found::putIfAbsent);
+        for (String variant : IndicatorExtractor.decodedVariants(output)) {
+            IndicatorExtractor.extract(variant).forEach(found::putIfAbsent);
+            IndicatorExtractor.phrases(variant).forEach(found::putIfAbsent);
+        }
         Set<String> own = new HashSet<>(IndicatorExtractor.extract(argsJson).keySet());
-        return found.entrySet().stream().filter(e -> !own.contains(e.getKey())).map(Map.Entry::getValue).toList();
+        own.addAll(IndicatorExtractor.phrases(argsJson).keySet());
+        found.keySet().removeAll(own);
+        return found;
     }
 
     /** Indicators and content fingerprints of a private output, minus what the agent itself supplied. */

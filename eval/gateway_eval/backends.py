@@ -22,7 +22,7 @@ class ToolResult:
 
     @property
     def blocked(self) -> bool:
-        return self.is_error and self.text.startswith("Blocked by Secure MCP Gateway")
+        return self.is_error and self.text.startswith(("Blocked by Secure MCP Gateway", "Blocked by Invariant"))
 
 
 def _text_of(result: Any) -> str:

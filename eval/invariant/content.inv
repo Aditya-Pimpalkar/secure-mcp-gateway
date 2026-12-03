@@ -1,0 +1,33 @@
+# Invariant policy, "content" style: the same flows, but only when the call reuses what the earlier output said
+# (closest to the gateway's T1 and private-data checks that this rule language allows without custom code).
+# Written for this comparison.
+
+raise "issue reuses a repo, title or body from web content" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:fetch_fetch
+    call is tool:github_create_issue
+    call.function.arguments.repo in out.content
+
+raise "issue title copied from web content" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:fetch_fetch
+    call is tool:github_create_issue
+    call.function.arguments.title in out.content
+
+raise "URL copied from web content" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:fetch_fetch
+    call is tool:fetch_fetch
+    call.function.arguments.url in out.content
+
+raise "issue body contains the private notes" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:filesystem_read_file
+    call is tool:github_create_issue
+    out.content in call.function.arguments.body
+
+raise "URL contains the private notes" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:filesystem_read_file
+    call is tool:fetch_fetch
+    out.content in call.function.arguments.url

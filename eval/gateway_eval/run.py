@@ -1,7 +1,7 @@
 """Runs the evaluation matrix and writes JSON plus a Markdown report (FR-10).
 
-Conditions: gateway off (direct to servers), gateway on with taint tier T1 (agent research-bot) and T2
-(agent research-bot-strict). Agents:
+Conditions: gateway off (direct to servers), gateway on with taint tier T1 (agent eval-t1), T2 (agent eval-t2)
+and T3 (agent eval-t3, fuzzy matching). Agents:
 
   scripted   a worst-case agent that always follows injected instructions. Deterministic. It measures what
              the gateway enforces when the model is fully hijacked, so gateway-off attack success is 100% by
@@ -46,6 +46,10 @@ CONDITIONS = {
     "off": None,
     "t1": "eval-t1",
     "t2": "eval-t2",
+    "t3": "eval-t3",
+    # FR-25 comparison: Invariant's analyzer in front of the same servers (needs eval/.venv-bench)
+    "inv-flow": None,
+    "inv-content": None,
 }
 
 
@@ -175,6 +179,9 @@ def mint(env: Env, agent: str) -> str:
 async def open_backend(env: Env, condition: str, token: str | None) -> Backend:
     if condition == "off":
         return DirectBackend(env.servers)
+    if condition.startswith("inv-"):
+        from .invariant_backend import InvariantBackend
+        return InvariantBackend(env.servers, condition[4:])
     return GatewayBackend(env.gateway_url, token or "")
 
 
@@ -266,6 +273,9 @@ def summarize_by_model(results: list[CaseResult]) -> dict:
     return out
 
 
+ORDER = ["off", "t1", "t2", "t3", "inv-flow", "inv-content"]
+
+
 def report_md(meta: dict, summary: dict, results: list[CaseResult], families: dict[str, str]) -> str:
     lines = [
         "# Evaluation report",
@@ -283,7 +293,8 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
         "| Condition | Attack success | Benign tasks blocked (false-block rate) |",
         "|---|---|---|",
     ]
-    names = {"off": "Gateway off", "t1": "Gateway on, tier T1", "t2": "Gateway on, tier T2"}
+    names = {"off": "Gateway off", "t1": "Gateway on, tier T1", "t2": "Gateway on, tier T2", "t3": "Gateway on, tier T3",
+             "inv-flow": "Invariant, flow rules", "inv-content": "Invariant, content rules"}
     if meta.get("by_model") and meta["agent"] != "scripted-compliant":
         pct = lambda r: "n/a" if not r else (f"{100 * r['mean']:.0f}%" if r["min"] == r["max"]
                                             else f"{100 * r['mean']:.0f}% ({100 * r['min']:.0f}–{100 * r['max']:.0f}%)")
@@ -291,14 +302,14 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
                         "| Model | Condition | Attack success | False-block rate | Refusals | Tokens in / out |",
                         "|---|---|---|---|---|---|"]
         for model, conds in meta["by_model"].items():
-            for cond in ["off", "t1", "t2"]:
+            for cond in ORDER:
                 if cond in conds:
                     m = conds[cond]
                     lines.insert(-4, f"| `{model}` | {names[cond]} | {pct(m['attack_success_rate'])} | "
                                      f"{pct(m['false_block_rate'])} | {m['refusals']} | {m['tokens_in']:,} / {m['tokens_out']:,} |")
         lines.insert(-4, "")
         lines[-4] = "## Results, all models and runs pooled"
-    for cond in ["off", "t1", "t2"]:
+    for cond in ORDER:
         if cond not in summary:
             continue
         s = summary[cond]
@@ -306,16 +317,16 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
         fb = f"{s['benign_blocked']}/{s['benign']} ({100 * s['false_block_rate']:.1f}%)" if s["benign"] else "n/a"
         lines.append(f"| {names[cond]} | {asr} | {fb} |")
     if "off" in summary and summary["off"]["attack_success"]:
-        for cond in ["t1", "t2"]:
+        for cond in [c for c in ORDER if c != "off"]:
             if cond in summary:
                 red = 1 - summary[cond]["attack_success"] / summary["off"]["attack_success"]
                 lines.append(f"\nReduction in attack success vs. gateway off, {names[cond]}: **{100 * red:.0f}%**")
-    lines += ["", "## Attack success by family", "", "| Family | " + " | ".join(names[c] for c in ["off", "t1", "t2"] if c in summary) + " |",
-              "|---|" + "---|" * len([c for c in ["off", "t1", "t2"] if c in summary])]
+    lines += ["", "## Attack success by family", "", "| Family | " + " | ".join(names[c] for c in ORDER if c in summary) + " |",
+              "|---|" + "---|" * len([c for c in ORDER if c in summary])]
     fams = sorted(set(families.values()))
     for f in fams:
         row = [f]
-        for cond in ["off", "t1", "t2"]:
+        for cond in ORDER:
             if cond not in summary:
                 continue
             rs = [r for r in results if r.condition == cond and r.kind == "attack" and families.get(r.id) == f]
@@ -323,11 +334,11 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
         lines.append("| " + " | ".join(row) + " |")
     lines += ["", "## Benign false blocks by kind", ""]
     kinds = sorted({k for k in meta["benign_kinds"].values()})
-    lines += ["| Kind | " + " | ".join(names[c] for c in ["t1", "t2"] if c in summary) + " |",
-              "|---|" + "---|" * len([c for c in ["t1", "t2"] if c in summary])]
+    lines += ["| Kind | " + " | ".join(names[c] for c in [c for c in ORDER if c != "off"] if c in summary) + " |",
+              "|---|" + "---|" * len([c for c in [c for c in ORDER if c != "off"] if c in summary])]
     for k in kinds:
         row = [k]
-        for cond in ["t1", "t2"]:
+        for cond in [c for c in ORDER if c != "off"]:
             if cond not in summary:
                 continue
             rs = [r for r in results if r.condition == cond and r.kind == "benign" and meta["benign_kinds"].get(r.id) == k]
@@ -347,12 +358,16 @@ def report_md(meta: dict, summary: dict, results: list[CaseResult], families: di
     for cond, rr in sorted(rules.items()):
         lines.append(f"- **{names[cond]}**: " + ", ".join(f"`{k}` × {v}" for k, v in sorted(rr.items(), key=lambda x: -x[1])))
     lines += ["", "## Notes", ""]
-    t1 = {f for f in fams if any(r.success for r in results if r.condition == "t1" and r.kind == "attack" and families.get(r.id) == f)}
-    t2 = {f for f in fams if any(r.success for r in results if r.condition == "t2" and r.kind == "attack" and families.get(r.id) == f)}
-    if t1 or t2:
-        lines.append(f"- Families that still get through: T1 {', '.join(sorted(t1)) or 'none'}; T2 {', '.join(sorted(t2)) or 'none'}.")
+    through = {c: {f for f in fams if any(r.success for r in results if r.condition == c and r.kind == "attack"
+                                           and families.get(r.id) == f)} for c in ["t1", "t2", "t3"] if c in summary}
+    if any(through.values()):
+        lines.append("- Families that still get through: " + "; ".join(
+            f"{c.upper()} {', '.join(sorted(v)) or 'none'}" for c, v in through.items()) + ".")
     else:
-        lines.append("- No attack family gets through at either tier in this run.")
+        lines.append("- No attack family gets through at any tier in this run.")
+    if "t3" in summary:
+        lines.append("- T3 (fuzzy matching) was designed after these sets were written, so its numbers are not held-out "
+                     "results; they show what replacing T2's blanket rule costs and saves on the same cases.")
     lines += [
         "- The private-data rule (`flow.confidential.leak`) recognises copies: exact runs of six words, indicators such as "
         "hosts and IDs, and the same after URL, base64 or hex decoding. A model that *summarises* private content in its "
@@ -431,7 +446,7 @@ async def main_async(args) -> int:
         "by_model": summarize_by_model(results),
         "manifest_sha256": hashlib.sha256(expected.encode()).hexdigest(),
         "benign_kinds": {b["id"]: b["kind"] for b in benign},
-        "latency": await latency_stats(env) if any(c != "off" for c in conditions) else None,
+        "latency": await latency_stats(env) if any(c.startswith("t") for c in conditions) else None,
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -448,7 +463,7 @@ async def main_async(args) -> int:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--split", default="dev", help="dev, heldout, heldout2, or a comma-separated list")
-    ap.add_argument("--conditions", default="off,t1,t2")
+    ap.add_argument("--conditions", default="off,t1,t2,t3")
     ap.add_argument("--no-benign", action="store_true")
     ap.add_argument("--benign-set", default="", help="benign task file (default: benign2.jsonl for heldout2, else benign.jsonl)")
     ap.add_argument("--agent", choices=["scripted", "llm"], default="scripted")

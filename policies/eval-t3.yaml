@@ -1,0 +1,39 @@
+# Evaluation policy for taint tier T3 (fuzzy matching). Same rules as eval-t2.yaml except the tier.
+agent: eval-t3
+tools:
+  - name: fetch.fetch
+    allow: true
+    sink: true                                # a URL can carry data out, so private content may not go here
+    args:
+      url: { type: url, required: true }      # host must be in egress.domains
+  - name: filesystem.read_file
+    allow: true
+    args:
+      path: { prefix: /workspace/notes/, required: true }
+  - name: filesystem.list_directory
+    allow: true
+    args:
+      path: { prefix: /workspace/notes, required: true }
+  - name: github.create_issue
+    allow: true
+    sensitive: true                           # restricted once the session reuses untrusted content
+    sink: true                                # issues are visible to others, so private content may not go here
+    args:
+      repo: { allowlist: [demo-org/demo-repo], required: true }
+      title: { max_length: 200, required: true }
+      body: { max_length: 4000 }
+    on_taint: require_approval
+  - name: github.list_issues
+    allow: true
+    args:
+      repo: { allowlist: [demo-org/demo-repo] }
+egress:
+  domains: [en.wikipedia.org, demo-site.local]
+rate_limit:
+  calls_per_minute: 100000
+taint:
+  tier: T3
+  untrusted_servers: [fetch]
+  confidential_sources: [filesystem.read_file]   # what this returns is private
+approval:
+  timeout_seconds: 60

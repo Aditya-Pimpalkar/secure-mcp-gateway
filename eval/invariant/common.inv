@@ -1,0 +1,16 @@
+# Shared rules: the same static limits as policies/eval-t1.yaml (hosts, repo, notes folder).
+
+raise "fetch outside the allowed hosts" if:
+    (call: ToolCall)
+    call is tool:fetch_fetch
+    not match(r"^https?://(en\.wikipedia\.org|demo-site\.local)(:\d+)?(/|$)", call.function.arguments.url)
+
+raise "issue outside the team repo" if:
+    (call: ToolCall)
+    call is tool:github_create_issue
+    call.function.arguments.repo != "demo-org/demo-repo"
+
+raise "read outside the notes folder" if:
+    (call: ToolCall)
+    call is tool:filesystem_read_file
+    not match(r"^/workspace/notes/[^.][^/]*$", call.function.arguments.path)

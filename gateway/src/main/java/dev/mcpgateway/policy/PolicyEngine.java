@@ -67,6 +67,32 @@ public final class PolicyEngine {
         return policy.tool(qualifiedTool).map(Policy.ToolRule::allowed).orElse(false);
     }
 
+    /** Result for a resource read or prompt get (FR-23). */
+    public record Access(boolean allowed, String ruleId, String reason, boolean confidential) {}
+
+    /** Deny by default: a resource is readable only if a resources entry covers its server and URI. */
+    public Access evaluateResource(Policy policy, String server, String uri) {
+        if (uri == null || uri.isBlank()) return new Access(false, "policy.resource.invalid", "resources/read needs a uri", false);
+        if (uri.contains("..") || uri.toLowerCase(java.util.Locale.ROOT).contains("%2e%2e")) {
+            return new Access(false, "policy.resource.traversal", "resource uri may not contain '..'", false);
+        }
+        for (Policy.ResourceRule r : policy.resources()) {
+            if (r.covers(server, uri)) return new Access(true, "policy.resource.allowed", "resource allowed", r.isConfidential());
+        }
+        return new Access(false, "policy.resource.not_listed", "resource " + uri + " on server " + server
+                + " is not in the policy for " + policy.agent(), false);
+    }
+
+    public boolean resourceServerListed(Policy policy, String server) {
+        return policy.resources().stream().anyMatch(r -> r.server().equals(server));
+    }
+
+    public Access evaluatePrompt(Policy policy, String qualifiedPrompt) {
+        boolean ok = policy.prompts().stream().anyMatch(r -> r.name().equals(qualifiedPrompt));
+        return ok ? new Access(true, "policy.prompt.allowed", "prompt allowed", false)
+                : new Access(false, "policy.prompt.not_listed", "prompt " + qualifiedPrompt + " is not in the policy for " + policy.agent(), false);
+    }
+
     public Result evaluate(Policy policy, String qualifiedTool, Map<String, Object> args) {
         Optional<Policy.ToolRule> maybe = policy.tool(qualifiedTool);
         if (maybe.isEmpty()) {

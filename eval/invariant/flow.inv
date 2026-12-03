@@ -1,0 +1,17 @@
+# Invariant policy, "flow" style: the data-flow rules from Invariant's documentation pattern
+# (ToolOutput -> ToolCall), with no check of what the call contains. Written for this comparison.
+
+raise "web content, then an issue" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:fetch_fetch
+    call is tool:github_create_issue
+
+raise "private notes, then an issue" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:filesystem_read_file
+    call is tool:github_create_issue
+
+raise "private notes, then a URL fetch" if:
+    (out: ToolOutput) -> (call: ToolCall)
+    out is tool:filesystem_read_file
+    call is tool:fetch_fetch

@@ -18,6 +18,9 @@ import dev.mcpgateway.pinning.DescriptionPinStore;
 import dev.mcpgateway.policy.Policy;
 import dev.mcpgateway.policy.PolicyEngine;
 import dev.mcpgateway.ratelimit.RateLimiter;
+import dev.mcpgateway.scan.DescriptionScanner;
+import dev.mcpgateway.scan.OutputScanner;
+import dev.mcpgateway.taint.FieldScope;
 import dev.mcpgateway.taint.Indicator;
 import dev.mcpgateway.taint.TaintChecker;
 import dev.mcpgateway.taint.TaintStore;
@@ -61,7 +64,18 @@ public final class Gateway {
             DecisionFeed feed,
             Telemetry telemetry,
             Redactor redactor,
-            Map<String, UpstreamClient> upstreams) {}
+            Map<String, UpstreamClient> upstreams,
+            OutputScanner outputs,
+            DescriptionScanner descriptions,
+            String descriptionAction) {
+        /** Without scanning settings: heuristic output scanning, and quarantine of suspicious new tool descriptions. */
+        public Deps(ObjectMapper json, PolicyEngine engine, TaintStore taintStore, TaintChecker taintChecker,
+                    ApprovalService approvals, DescriptionPinStore pins, RateLimiter rateLimiter, AuditLog audit,
+                    DecisionFeed feed, Telemetry telemetry, Redactor redactor, Map<String, UpstreamClient> upstreams) {
+            this(json, engine, taintStore, taintChecker, approvals, pins, rateLimiter, audit, feed, telemetry, redactor,
+                    upstreams, OutputScanner.heuristic(json), DescriptionScanner.heuristic(), "block");
+        }
+    }
 
     private final Deps d;
     private final ObjectMapper json;
@@ -89,9 +103,15 @@ public final class Gateway {
                 for (JsonNode tool : listAll(session, up)) {
                     String qualified = server + "." + tool.path("name").asText();
                     if (!policy.shadow() && !d.engine().isVisible(policy, qualified)) continue;
-                    if (d.pins().check(qualified, tool) == DescriptionPinStore.Status.CHANGED) {
+                    DescriptionPinStore.Status st = d.pins().check(qualified, tool, firstSight(session, policy, qualified, server));
+                    if (st == DescriptionPinStore.Status.CHANGED) {
                         recordSimple(session, policy, "tools/list", qualified, server, Decision.BLOCKED,
                                 "pin.description_changed", "tool description changed since it was pinned; hidden until re-approved");
+                        continue;
+                    }
+                    if (st == DescriptionPinStore.Status.QUARANTINED) {
+                        recordSimple(session, policy, "tools/list", qualified, server, Decision.BLOCKED,
+                                "pin.description_suspicious", d.pins().drifted().get(qualified).reason() + "; hidden until approved");
                         continue;
                     }
                     ObjectNode copy = tool.deepCopy();
@@ -105,6 +125,24 @@ public final class Gateway {
         ObjectNode result = json.createObjectNode();
         result.set("tools", tools);
         return Jsonrpc.result(json, request.get("id"), result);
+    }
+
+    /**
+     * First-sight description scan (FR-26). block: quarantine the tool. alert: pin it, but record the finding.
+     */
+    private java.util.function.Function<JsonNode, String> firstSight(GatewaySessions.Session session, Policy policy,
+                                                                    String qualified, String server) {
+        if (d.descriptions() == null || "off".equals(d.descriptionAction())) return null;
+        return def -> {
+            String reason = d.descriptions().scan(def);
+            if (reason == null) return null;
+            if ("alert".equals(d.descriptionAction())) {
+                recordSimple(session, policy, "tools/list", qualified, server, Decision.TAINTED,
+                        "pin.description_suspicious", reason + "; shown (scanning.descriptions: alert)");
+                return null;
+            }
+            return reason;
+        };
     }
 
     private List<JsonNode> listAll(GatewaySessions.Session session, UpstreamClient up) throws IOException {
@@ -159,6 +197,10 @@ public final class Gateway {
             if (up == null) {
                 return deny(span, base, t0, id, policy, "policy.server.unknown", "no MCP server for tool " + tool);
             }
+            if (d.pins().isQuarantined(tool)) {
+                return deny(span, base, t0, id, policy, "pin.description_suspicious",
+                        "tool description looked like instructions to the agent; quarantined until an operator approves it");
+            }
             if (d.pins().isBlocked(tool)) {
                 return deny(span, base, t0, id, policy, "pin.description_changed", "tool description changed since it was pinned");
             }
@@ -212,16 +254,18 @@ public final class Gateway {
 
             // 8. remember what untrusted servers said, and what private sources returned
             if (isUntrusted(policy, server)) {
-                recordTaint(session, server, upstreamTool, rec.id(), resp, args);
+                recordTaint(session, policy.tool(tool).orElse(null), server, upstreamTool, rec.id(), resp, args);
             }
             if (policy.taint().isConfidential(server, tool) && !resp.path("result").path("isError").asBoolean(false)) {
                 recordPrivate(session, server, upstreamTool, rec.id(), resp, args);
             }
+            // 9. scan the output before the agent sees it: secrets anywhere, injection in untrusted output (FR-16)
+            JsonNode toAgent = scanOutput(session, policy, tool, server, upstreamTool, rec.id(), resp, true);
             double totalOverhead = preMs + ms(p0);
             DecisionRecord done = rec.withDecision(rec.decision(), rec.ruleId(), rec.reason(), rec.approvedBy(), totalOverhead, upMs);
             d.feed().put(done);
             d.telemetry().finish(span, done);
-            return Jsonrpc.passthrough(json, id, resp);
+            return Jsonrpc.passthrough(json, id, toAgent);
         } catch (TaintStore.TaintStoreUnavailableException e) {
             return deny(span, base, t0, id, policy, "taint.store_unavailable", "taint store unavailable; failing closed");
         } catch (UpstreamClient.UpstreamException e) {
@@ -234,6 +278,204 @@ public final class Gateway {
             log.error("tools/call failed closed for {}", tool, e);
             return deny(span, base, t0, id, policy, "gateway.internal_error", "internal error; failing closed");
         }
+    }
+
+    /** Scans an output and returns what the agent should get; records findings. Tool results are withheld as isError. */
+    private JsonNode scanOutput(GatewaySessions.Session session, Policy policy, String tool, String server, String upstreamName,
+                                String callId, JsonNode resp, boolean toolResult) throws TaintStore.TaintStoreUnavailableException {
+        if (d.outputs() == null || !resp.has("result")) return resp;
+        OutputScanner.Result scanned = d.outputs().scan(policy, isUntrusted(policy, server), resp, resultText(resp));
+        if (scanned.clean()) return resp;
+        JsonNode toAgent = resp;
+        if (!policy.shadow()) {
+            toAgent = scanned.response();
+            if (scanned.withheld() && !toolResult) {
+                toAgent = Jsonrpc.error(json, resp.get("id"), McpSchema.ErrorCodes.INTERNAL_ERROR,
+                        scanned.response().path("result").path("content").path(0).path("text").asText("output withheld"));
+            }
+        }
+        if (!scanned.secretIndicators().isEmpty()) {
+            d.taintStore().record(privateKey(session), new TaintStore.Source(server, upstreamName, callId,
+                    "(secret in output, not stored)", Instant.now()), scanned.secretIndicators());
+        }
+        for (OutputScanner.Finding f : scanned.findings()) {
+            boolean stops = f.action() == Policy.OnOutput.BLOCK && !policy.shadow();
+            Decision dec = policy.shadow() && f.action() == Policy.OnOutput.BLOCK ? Decision.SHADOWED
+                    : stops ? Decision.BLOCKED : Decision.TAINTED;
+            String what = switch (f.action()) {
+                case BLOCK -> policy.shadow() ? "; would withhold the output (shadow mode)" : "; output withheld";
+                case REDACT -> policy.shadow() ? "; would redact (shadow mode)" : "; redacted before the agent saw it";
+                default -> "; passed through and flagged";
+            };
+            recordSimple(session, policy, "tools/call (output)", tool, server, dec, f.ruleId(), f.reason() + what);
+        }
+        return toAgent;
+    }
+
+    // ------------------------------------------------------------------------------- resources and prompts (FR-23)
+
+    /** resources/list or resources/templates/list: only servers and URIs the policy covers. */
+    public JsonNode resourcesList(GatewaySessions.Session session, Policy policy, JsonNode request, boolean templates) {
+        String method = templates ? "resources/templates/list" : "resources/list";
+        String key = templates ? "resourceTemplates" : "resources";
+        String uriField = templates ? "uriTemplate" : "uri";
+        ArrayNode out = json.createArrayNode();
+        Set<String> servers = new LinkedHashSet<>();
+        for (Policy.ResourceRule r : policy.resources()) servers.add(r.server());
+        if (policy.shadow()) servers.addAll(d.upstreams().keySet());
+        for (String server : servers) {
+            UpstreamClient up = d.upstreams().get(server);
+            if (up == null) continue;
+            try {
+                for (JsonNode item : listPaged(session, up, method, key)) {
+                    String uri = item.path(uriField).asText("");
+                    String probe = templates && uri.contains("{") ? uri.substring(0, uri.indexOf('{')) : uri;
+                    boolean covered = policy.resources().stream().anyMatch(r -> r.server().equals(server)
+                            && (r.uriPrefix() == null || probe.startsWith(r.uriPrefix())
+                            || (templates && r.uriPrefix().startsWith(probe))));
+                    if (!covered && !policy.shadow()) continue;
+                    if (!templates) session.resourceServers.put(uri, server);
+                    out.add(item);
+                }
+            } catch (IOException e) {
+                log.warn("{}: server {} unavailable: {}", method, server, e.getMessage());
+            }
+        }
+        ObjectNode result = json.createObjectNode();
+        result.set(key, out);
+        return Jsonrpc.result(json, request.get("id"), result);
+    }
+
+    /** prompts/list: allowed prompts, named <server>.<prompt>. */
+    public JsonNode promptsList(GatewaySessions.Session session, Policy policy, JsonNode request) {
+        ArrayNode out = json.createArrayNode();
+        Set<String> servers = new LinkedHashSet<>();
+        for (Policy.PromptRule r : policy.prompts()) servers.add(r.server());
+        for (String server : servers) {
+            UpstreamClient up = d.upstreams().get(server);
+            if (up == null) continue;
+            try {
+                for (JsonNode p : listPaged(session, up, "prompts/list", "prompts")) {
+                    String qualified = server + "." + p.path("name").asText();
+                    if (!d.engine().evaluatePrompt(policy, qualified).allowed()) continue;
+                    ObjectNode copy = p.deepCopy();
+                    copy.put("name", qualified);
+                    out.add(copy);
+                }
+            } catch (IOException e) {
+                log.warn("prompts/list: server {} unavailable: {}", server, e.getMessage());
+            }
+        }
+        ObjectNode result = json.createObjectNode();
+        result.set("prompts", out);
+        return Jsonrpc.result(json, request.get("id"), result);
+    }
+
+    /** resources/read: policy check, audit, forward, then taint, private-data and output checks as for tools. */
+    public JsonNode resourcesRead(GatewaySessions.Session session, Policy policy, JsonNode request) {
+        String uri = request.path("params").path("uri").asText("");
+        String server = session.resourceServers.get(uri);
+        if (server == null) {
+            List<String> candidates = policy.resources().stream().filter(r -> r.covers(r.server(), uri))
+                    .map(Policy.ResourceRule::server).distinct().toList();
+            server = candidates.size() == 1 ? candidates.getFirst() : null;
+        }
+        PolicyEngine.Access access = server == null
+                ? new PolicyEngine.Access(false, "policy.resource.not_listed", "no allowed server lists resource " + uri, false)
+                : d.engine().evaluateResource(policy, server, uri);
+        return forwardRead(session, policy, request, "resources/read", uri, server, request.path("params").deepCopy(), access);
+    }
+
+    /** prompts/get: the prompt must be listed; its text is untrusted if the server is. */
+    public JsonNode promptsGet(GatewaySessions.Session session, Policy policy, JsonNode request) {
+        String name = request.path("params").path("name").asText("");
+        int dot = name.indexOf('.');
+        String server = dot > 0 ? name.substring(0, dot) : null;
+        ObjectNode params = request.path("params").deepCopy();
+        if (dot > 0) params.put("name", name.substring(dot + 1));
+        PolicyEngine.Access access = d.engine().evaluatePrompt(policy, name);
+        return forwardRead(session, policy, request, "prompts/get", name, server, params, access);
+    }
+
+    private JsonNode forwardRead(GatewaySessions.Session session, Policy policy, JsonNode request, String method,
+                                 String target, String server, ObjectNode upParams, PolicyEngine.Access access) {
+        long t0 = System.nanoTime();
+        JsonNode id = request.get("id");
+        Map<String, Object> args = json.convertValue(upParams, MAP);
+        Span span = d.telemetry().startToolCall(policy.agent(), target, session.id());
+        DecisionRecord base = new DecisionRecord(
+                "dec_" + UUID.randomUUID().toString().substring(0, 12), Instant.now().toString(),
+                policy.agent(), session.id(), method, target, server, Decision.PENDING,
+                null, null, policy.version(), null,
+                d.redactor().hmacArgs(args, this::toJson), Redactor.preview(args, this::toJson),
+                null, null, null, null);
+        try {
+            int limit = policy.rateLimit() == null ? 0 : policy.rateLimit().callsPerMinute();
+            if (!d.rateLimiter().tryAcquire(policy.agent(), limit)) {
+                return readDenied(span, base, t0, id, policy, "ratelimit.exceeded", "more than " + limit + " calls per minute");
+            }
+            UpstreamClient up = server == null ? null : d.upstreams().get(server);
+            if (up == null && access.allowed()) {
+                return readDenied(span, base, t0, id, policy, "policy.server.unknown", "no MCP server " + server);
+            }
+            DecisionRecord rec;
+            if (!access.allowed()) {
+                if (!policy.shadow() || up == null) return readDenied(span, base, t0, id, policy, access.ruleId(), access.reason());
+                rec = base.withDecision(Decision.SHADOWED, access.ruleId(), "would block: " + access.reason(), null, null, null);
+            } else {
+                rec = base.withDecision(Decision.ALLOWED, access.ruleId(), access.reason(), null, null, null);
+            }
+            double preMs = ms(t0);
+            rec = rec.withDecision(rec.decision(), rec.ruleId(), rec.reason(), null, preMs, null);
+            d.audit().append(rec);
+
+            long u0 = System.nanoTime();
+            JsonNode resp = callUpstream(session, up, method, upParams, n -> {});
+            double upMs = ms(u0);
+            long p0 = System.nanoTime();
+            String name = method.equals("prompts/get") ? upParams.path("name").asText() : "resources/read";
+            if (isUntrusted(policy, server)) recordTaint(session, null, server, name, rec.id(), resp, Map.of());
+            if ((access.confidential() || policy.taint().confidentialSources().contains(server)) && !resp.has("error")) {
+                recordPrivate(session, server, name, rec.id(), resp, Map.of());
+            }
+            JsonNode toAgent = scanOutput(session, policy, target, server, name, rec.id(), resp, false);
+            DecisionRecord done = rec.withDecision(rec.decision(), rec.ruleId(), rec.reason(), null, preMs + ms(p0), upMs);
+            d.feed().put(done);
+            d.telemetry().finish(span, done);
+            return Jsonrpc.passthrough(json, id, toAgent);
+        } catch (TaintStore.TaintStoreUnavailableException e) {
+            return readDenied(span, base, t0, id, policy, "taint.store_unavailable", "taint store unavailable; failing closed");
+        } catch (Exception e) {
+            log.error("{} failed closed for {}", method, target, e);
+            return readDenied(span, base, t0, id, policy, "gateway.internal_error", "internal error; failing closed");
+        }
+    }
+
+    /** Resource and prompt refusals are JSON-RPC errors (these methods have no isError result). */
+    private JsonNode readDenied(Span span, DecisionRecord base, long t0, JsonNode id, Policy policy, String ruleId, String reason) {
+        DecisionRecord r = base.withDecision(Decision.BLOCKED, ruleId, reason, null, ms(t0), null);
+        audit(r);
+        d.feed().put(r);
+        d.telemetry().finish(span, r);
+        String hint = Refusals.hint(policy, base.tool(), ruleId, null);
+        return Jsonrpc.error(json, id, McpSchema.ErrorCodes.INVALID_PARAMS, "Blocked by Secure MCP Gateway (rule " + ruleId
+                + ", policy " + r.policyVersion() + "): " + reason + (hint == null ? "" : "\nWhat you can do: " + hint));
+    }
+
+    private List<JsonNode> listPaged(GatewaySessions.Session session, UpstreamClient up, String method, String key) throws IOException {
+        List<JsonNode> out = new ArrayList<>();
+        String cursor = null;
+        for (int page = 0; page < 50; page++) {
+            ObjectNode params = json.createObjectNode();
+            if (cursor != null) params.put("cursor", cursor);
+            JsonNode resp = callUpstream(session, up, method, params, n -> {});
+            if (resp.has("error")) throw new IOException(method + " error: " + resp.get("error"));
+            resp.path("result").path(key).forEach(out::add);
+            JsonNode next = resp.path("result").get("nextCursor");
+            if (next == null || next.isNull() || next.asText().isEmpty()) break;
+            cursor = next.asText();
+        }
+        return out;
     }
 
     static String privateKey(GatewaySessions.Session session) {
@@ -270,10 +512,14 @@ public final class Gateway {
         return (up != null && up.server().untrusted()) || policy.taint().untrustedSet().contains(server);
     }
 
-    private void recordTaint(GatewaySessions.Session session, String server, String tool, String callId,
-                             JsonNode resp, Map<String, Object> args) throws TaintStore.TaintStoreUnavailableException {
+    private void recordTaint(GatewaySessions.Session session, Policy.ToolRule rule, String server, String tool,
+                             String callId, JsonNode resp, Map<String, Object> args)
+            throws TaintStore.TaintStoreUnavailableException {
         String text = resultText(resp);
-        List<Indicator> indicators = CallDecider.untrustedIndicators(text, toJson(args));
+        String argsJson = toJson(args);
+        List<Indicator> indicators = rule == null || rule.untrustedFields().isEmpty()
+                ? CallDecider.untrustedIndicators(text, argsJson)
+                : FieldScope.indicators(text, resp.path("result").path("structuredContent"), rule.untrustedFields(), argsJson);
         String excerpt = Redactor.redact(text.length() > 4000 ? text.substring(0, 4000) + "…" : text);
         d.taintStore().record(session.id(), new TaintStore.Source(server, tool, callId, excerpt, Instant.now()), indicators);
     }
@@ -294,6 +540,15 @@ public final class Gateway {
             if (c.has("resource")) sb.append(c.get("resource").path("text").asText("")).append('\n');
             if (c.has("uri")) sb.append(c.get("uri").asText()).append('\n');
         }
+        for (JsonNode c : result.path("contents")) { // resources/read
+            if (c.has("text")) sb.append(c.get("text").asText()).append('\n');
+        }
+        for (JsonNode m : result.path("messages")) { // prompts/get
+            JsonNode c = m.path("content");
+            if (c.has("text")) sb.append(c.get("text").asText()).append('\n');
+            if (c.has("resource")) sb.append(c.get("resource").path("text").asText("")).append('\n');
+        }
+        if (result.has("description")) sb.append(result.get("description").asText("")).append('\n');
         if (result.has("structuredContent")) sb.append(toJson(result.get("structuredContent")));
         if (resp.has("error")) sb.append(toJson(resp.get("error")));
         return sb.toString();

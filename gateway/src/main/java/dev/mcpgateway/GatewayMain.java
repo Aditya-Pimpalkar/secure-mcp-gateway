@@ -158,9 +158,18 @@ public final class GatewayMain {
         ApprovalService approvals = new ApprovalService();
         DescriptionPinStore pins = new DescriptionPinStore(cfg.pinsFile() == null ? null : baseDir.resolve(cfg.pinsFile()).normalize());
 
+        GatewayConfig.Scanning scan = cfg.scanning() == null ? new GatewayConfig.Scanning(null, null, null, null, null, null) : cfg.scanning();
+        dev.mcpgateway.scan.InjectionClassifier classifier = switch (scan.classifierType()) {
+            case "http" -> new dev.mcpgateway.scan.HttpClassifier(scan.url(), Duration.ofMillis(scan.timeout()));
+            case "none" -> null;
+            default -> new dev.mcpgateway.scan.HeuristicClassifier();
+        };
+        log.info("output scanning: classifier {}, cutoff {}, first-sight description scan: {}",
+                classifier == null ? "none" : classifier.name(), scan.cutoff(), scan.descriptionAction());
         Gateway gateway = new Gateway(new Gateway.Deps(json, new PolicyEngine(), taint, new TaintChecker(), approvals, pins,
                 new RateLimiter(), audit, feed, Telemetry.fromEnvironment(), new Redactor(key.getBytes(StandardCharsets.UTF_8)),
-                upstreams));
+                upstreams, new dev.mcpgateway.scan.OutputScanner(classifier, scan.cutoff(), scan.failClosed(), json),
+                dev.mcpgateway.scan.DescriptionScanner.heuristic(), scan.descriptionAction()));
 
         GatewayConfig.Listen l = cfg.listen() == null ? new GatewayConfig.Listen("0.0.0.0", 8080, "127.0.0.1", 8081) : cfg.listen();
         String host = l.host() == null ? "0.0.0.0" : l.host();

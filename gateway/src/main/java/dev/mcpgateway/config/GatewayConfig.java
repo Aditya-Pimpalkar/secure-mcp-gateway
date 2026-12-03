@@ -23,7 +23,8 @@ public record GatewayConfig(
         @JsonProperty("audit") Audit audit,
         @JsonProperty("pins_file") String pinsFile,
         @JsonProperty("taint") TaintCfg taint,
-        @JsonProperty("admin") Admin admin) {
+        @JsonProperty("admin") Admin admin,
+        @JsonProperty("scanning") Scanning scanning) {
 
     public record Listen(@JsonProperty("host") String host, @JsonProperty("port") int port,
                          @JsonProperty("admin_host") String adminHost, @JsonProperty("admin_port") int adminPort) {}
@@ -57,6 +58,23 @@ public record GatewayConfig(
     }
 
     public record Admin(@JsonProperty("token_env") String tokenEnv) {}
+
+    /**
+     * Output and description scanning (FR-16, FR-26). {@code classifier}: heuristic (built in, default), http (POST
+     * {"text": ...} to {@code url}, expects {"score": 0..1}) or none. {@code descriptions}: what to do with a tool whose
+     * description looks like an injection the first time it is seen: block (hide it until an operator approves),
+     * alert (log and show it), or off.
+     */
+    public record Scanning(@JsonProperty("classifier") String classifier, @JsonProperty("url") String url,
+                           @JsonProperty("threshold") Double threshold, @JsonProperty("timeout_ms") Integer timeoutMs,
+                           @JsonProperty("fail") String fail, @JsonProperty("descriptions") String descriptions) {
+        public String classifierType() { return classifier == null || classifier.isBlank() ? "heuristic" : classifier.toLowerCase(); }
+        public double cutoff() { return threshold == null ? 0.5 : threshold; }
+        public int timeout() { return timeoutMs == null ? 2000 : timeoutMs; }
+        /** closed: an unavailable classifier withholds the output; open (default): the output passes unscored. */
+        public boolean failClosed() { return "closed".equalsIgnoreCase(fail); }
+        public String descriptionAction() { return descriptions == null || descriptions.isBlank() ? "block" : descriptions.toLowerCase(); }
+    }
 
     private static final Pattern VAR = Pattern.compile("\\$\\{([A-Z0-9_]+)(?::-([^}]*))?}");
 
@@ -94,6 +112,17 @@ public record GatewayConfig(
         }
         if ((auth.jwksUrl() == null || auth.jwksUrl().isBlank()) == (auth.jwksFile() == null || auth.jwksFile().isBlank())) {
             throw new IllegalArgumentException("config: set exactly one of auth.jwks_url or auth.jwks_file");
+        }
+        if (scanning != null) {
+            if (!List.of("heuristic", "http", "none").contains(scanning.classifierType())) {
+                throw new IllegalArgumentException("config: scanning.classifier must be heuristic, http or none");
+            }
+            if (scanning.classifierType().equals("http") && (scanning.url() == null || scanning.url().isBlank())) {
+                throw new IllegalArgumentException("config: scanning.url is required when scanning.classifier is http");
+            }
+            if (!List.of("block", "alert", "off").contains(scanning.descriptionAction())) {
+                throw new IllegalArgumentException("config: scanning.descriptions must be block, alert or off");
+            }
         }
         if (policiesDir == null) throw new IllegalArgumentException("config: policies_dir is required");
         if (taint != null && taint.store() != null && !taint.store().isBlank()
