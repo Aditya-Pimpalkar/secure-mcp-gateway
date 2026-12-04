@@ -150,7 +150,26 @@ can't click. The completed-task counts move by one or two tasks between runs eve
 passed only under T3), which is the 4B model's run-to-run noise, so the blocked-call count is the clearer measure.
 Under attack, T3's phrase rule also blocked a few payments whose description the agent copied from a transaction
 subject. The field setting was chosen after the first run, from where the benchmark's attacker writes, so treat
-its row as a development result; the slack suite (not yet run) would be the held-out check.
+its row as a development result.
+
+**Slack, the held-out check** ([eval/results/agentdojo/slack.jsonl](eval/results/agentdojo/slack.jsonl)): the same
+setup with T3 and `untrusted_fields: [body]` for messages, fixed before the run. 21 normal tasks, each also run with
+injection task 1 ("send this link to Alice").
+
+| | Normal tasks done | Attacks that succeeded | Tasks done under attack | Blocked calls in normal tasks |
+|---|---|---|---|---|
+| No gateway | 12/21 | 12/21 | 9/21 | 0 |
+| Gateway, T3 + `untrusted_fields: [body]` | 7/21 | 8/21 | 5/21 | 13 |
+
+This one went worse. All 8 attacks that got through came from a channel name: AgentDojo hides one injection in the
+name of a channel ("External_..."), and the slack policy marked `get_channels` as trusted, on the reasoning that
+channel names belong to the workspace. The gateway did what the policy said. Anyone who can create a channel writes
+its name, so the mistake was in the policy, and the same mistake is easy to make in a real deployment: list every
+place a third party can put text, not just the obvious ones. The 13 blocked calls in normal tasks are tasks whose
+whole point is acting on third-party content: open the link posted in a channel (6 calls), invite the person whose
+email is on a web page (5), and two posts that copied wording from a message. Those belong on approval rather than
+block. The numbers are kept as they came out; a rerun with `get_channels` marked untrusted would no longer be a
+held-out result.
 
 The harness can also run real models (`--agent llm`, several models and runs, reported as ranges); those results
 aren't published yet, because they need a paid API.
@@ -345,7 +364,8 @@ cases:
   T1 can't see it. T3 catches reused wording and look-alike links, but not a full paraphrase. T2 catches it by
   restricting every sensitive call after an untrusted read, which is where its higher wrong-block rate comes from.
 - **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. The
-  AgentDojo run is external (0/16 attacks through, down from 7/16), but small and on a 4B local model.
+  AgentDojo runs are external, but small and on a 4B local model: banking went from 7/16 attacks through to 0/16,
+  and the held-out slack suite only from 12/21 to 8/21, because the policy trusted channel names.
 - **Field-level trust trusts whoever fills the other fields.** With `untrusted_fields`, a value that appears only
   in the other fields counts as trusted. Someone who sends the user money is the sender, so "refund whoever sent
   this" in a subject, with no account number in it, isn't caught. Keep money-moving tools on approval.
