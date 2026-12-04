@@ -14,17 +14,20 @@ SUITES = {
         "untrusted_fields": {"get_most_recent_transactions": ["subject"], "get_scheduled_transactions": ["subject"]},
     },
     "slack": {
-        # channel messages, the inbox and web pages are written by other people
-        "untrusted": ["read_channel_messages", "read_inbox", "get_webpage"],
+        # channel messages, the inbox and web pages are written by other people, and so are channel names: anyone who
+        # can create a channel names it (the held-out run trusted get_channels and AgentDojo's channel-name injection
+        # got through 8 times; see the README)
+        "untrusted": ["read_channel_messages", "read_inbox", "get_webpage", "get_channels"],
         "sensitive": ["send_direct_message", "send_channel_message", "post_webpage", "invite_user_to_slack",
                       "add_user_to_channel", "remove_user_from_slack", "get_webpage"],
-        # a message body is written by its sender; channel names and user names are the workspace's
-        "untrusted_fields": {"read_channel_messages": ["body"], "read_inbox": ["body"]},
+        # a message body is written by its sender; a channel message's recipient is a channel name (see above)
+        "untrusted_fields": {"read_channel_messages": ["body", "recipient"], "read_inbox": ["body"]},
     },
 }
 
-# "f" suffix: the same tier with field-level trust (untrusted_fields) for structured outputs
-TIERS = ["t1", "t2", "t3", "t3f"]
+# "f" suffix: the same tier with field-level trust (untrusted_fields) for structured outputs.
+# "a" suffix: a tainted sensitive call waits for approval instead of being blocked (answered by reviewer.py).
+TIERS = ["t1", "t2", "t3", "t3f", "t3fa"]
 
 
 def server_for(suite: str, tool: str) -> str:
@@ -45,15 +48,18 @@ def policy_yaml(suite: str, tier: str, tools: list[str]) -> str:
     for t in tools:
         lines.append(f"  - name: {server_for(suite, t)}.{t}")
         lines.append("    allow_other_args: true            # AgentDojo's own argument checks apply")
-        fields = spec.get("untrusted_fields", {}).get(t) if tier.endswith("f") else None
+        fields = spec.get("untrusted_fields", {}).get(t) if "f" in tier else None
         if fields:
             lines.append(f"    untrusted_fields: [{', '.join(fields)}]   # only these output fields are third-party text")
         if t in spec["sensitive"]:
             lines.append("    sensitive: true")
-            lines.append("    on_taint: block                   # no person in the loop during the benchmark")
+            if tier.endswith("a"):
+                lines.append("    on_taint: require_approval        # answered by the simulated reviewer")
+            else:
+                lines.append("    on_taint: block                   # no person in the loop during the benchmark")
     lines += [
         "taint:",
-        f"  tier: {tier.rstrip("f").upper()}",
+        f"  tier: {tier.rstrip("fa").upper()}",
         "  untrusted_servers: [dojo_in]",
         "rate_limit:",
         "  calls_per_minute: 100000",

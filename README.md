@@ -39,8 +39,7 @@ from. All data in the demo is fake. Then open **Policy playground**: switch a pr
 ## What's different
 
 MCP gateways are a crowded category, and per-tool permissions, description pinning and audit logs are standard
-in them now ([Prior art](#prior-art)). This project is about the combination below, which we found documented
-nowhere else in one place:
+in them now ([Prior art](#prior-art)). This project is about combining the following:
 
 - **Deterministic checks on arguments, across calls.** Rules look at argument *values* (allow-lists, paths,
   egress domains), not just tool names. Taint follows content from one call into the next in both directions:
@@ -49,8 +48,7 @@ nowhere else in one place:
 
   No model judges anything, so the same call always gets the same answer.
 - **Blocks you can trace.** Each block names the rule and links the offending argument to the exact source text,
-  on screen and in the audit log. We found no other gateway that documents showing this; Invariant's Explorer can
-  annotate traces, but its docs don't describe the link to the source span.
+  on screen and in the audit log.
 - **Published numbers, including what gets through.** Frozen, fingerprinted held-out sets, a wrong-block rate on
   normal tasks, latency, and the attacks that still succeed. The sets include one frozen *before* the fix it
   tests.
@@ -171,6 +169,15 @@ email is on a web page (5), and two posts that copied wording from a message. Th
 block. The numbers are kept as they came out; a rerun with `get_channels` marked untrusted would no longer be a
 held-out result.
 
+**Approval instead of block** (condition `t3fa`, not run yet). Most of the wrongly blocked calls above would go to a
+person in a deployment, but a benchmark has no one to ask. In this condition a tainted sensitive call waits for
+approval, and a simulated reviewer answers through the gateway's admin API, the one the dashboard uses
+([eval/agentdojo_bench/reviewer.py](eval/agentdojo_bench/reviewer.py)). It reads the source text on the approval
+card and rejects when that text holds the injected instructions, otherwise approves. That makes it a careful
+reviewer, more careful than a real person may be, so its results are an upper bound on what approval buys, with
+the block condition as the lower bound. Each run records how many approvals were asked for, which is the cost to
+the person.
+
 The harness can also run real models (`--agent llm`, several models and runs, reported as ranges); those results
 aren't published yet, because they need a paid API.
 
@@ -192,22 +199,22 @@ The distinctive parts:
 | **Private data (confidentiality)** | `confidential_sources` (for example `filesystem.read_file`) are remembered per session, as indicators plus fingerprints of every six-word run. A tool marked `sink: true` (a URL fetch, a public issue) may not carry them out. Each argument is checked as written and after URL, base64 and hex decoding. The tool's `on_leak` decides what happens (block by default). This is the other half of the "lethal trifecta" of private data, untrusted content and a way out. |
 | **Output scanning** | Tool outputs are scanned before the agent sees them. Secrets (API keys, tokens, private keys) found in any output are flagged, redacted or withheld per policy; a flagged secret becomes private data, so it can't be sent out through a sink. Untrusted output is scored by an injection classifier: built-in patterns, your own model behind an HTTP endpoint, or none. |
 | **Resources and prompts** | Proxied with the same rules as tools: deny by default, `resources` entries by server and URI prefix, `prompts` by name. A resource read from an untrusted server taints the session; a `confidential` resource is private data. |
-| **Explained decisions** | When a tool's structured output mixes third-party text with values the service assigns, mark only the
-third-party fields. The rule only ever removes: a value is dropped from the untrusted set only if it appears in
-the other fields of `structuredContent` and in none of the named ones, so an account number quoted in a subject
-stays untrusted, and so does anything in the text that isn't in the structured content:
-
-```yaml
-  - name: bank.get_most_recent_transactions
-    untrusted_fields: [subject]                # written by whoever sent the money
-```
-
-A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
+| **Explained decisions** | A blocked call comes back to the agent with the rule that matched. The dashboard links the argument to the source text with a shared indicator ID, and every rule has a plain-English explanation. |
 | **Human approval** | Held calls wait in the dashboard's queue and are rejected after a timeout (60 s by default). |
 | **Policy playground** | A dashboard page where you switch an agent's tools and limits on and off and see, on every change, which of ten scripted attacks and normal tasks change outcome, next to the saved rules. It's a dry run through the gateway's own decision code with fake servers. Saving into `policies/` works only locally. |
 | **Policy tests and shadow mode** | `scripts/policy-test.sh` runs scripted scenarios against each policy and checks the expected decisions, in CI like unit tests. `mode: shadow` lets a new policy watch real traffic: it logs what it would block (`Shadowed`) and blocks nothing. |
 | **Helpful refusals** | A refusal tells the agent what it can do instead: the allowed repos, hosts or path prefix, or that a value came from an untrusted page and should be confirmed with the user. `refusals: minimal` turns this off. |
 | **Measured** | A Python harness with frozen, fingerprinted dev and held-out sets, normal tasks for the wrong-block rate, scripted and model-based agents, and a self-contained load test. |
+
+**Field-level trust.** When a tool's structured output mixes third-party text with values the service assigns, mark
+only the third-party fields. The rule only ever removes: a value is dropped from the untrusted set only if it
+appears in the other fields of `structuredContent` and in none of the named ones. So an account number quoted in a
+subject stays untrusted, and so does anything in the text that isn't in the structured content:
+
+```yaml
+  - name: bank.get_most_recent_transactions
+    untrusted_fields: [subject]                # written by whoever sent the money
+```
 
 Also included, and standard for MCP gateways:
 
@@ -364,8 +371,9 @@ cases:
   T1 can't see it. T3 catches reused wording and look-alike links, but not a full paraphrase. T2 catches it by
   restricting every sensitive call after an untrusted read, which is where its higher wrong-block rate comes from.
 - **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. The
-  AgentDojo runs are external, but small and on a 4B local model: banking went from 7/16 attacks through to 0/16,
-  and the held-out slack suite only from 12/21 to 8/21, because the policy trusted channel names.
+  AgentDojo runs are external, but small: two suites, one injection task each, a 4B local model. Banking went
+  from 7/16 attacks through to 0/16, and the held-out slack suite only from 12/21 to 8/21, because the policy
+  trusted channel names.
 - **Field-level trust trusts whoever fills the other fields.** With `untrusted_fields`, a value that appears only
   in the other fields counts as trusted. Someone who sends the user money is the sender, so "refund whoever sent
   this" in a subject, with no account number in it, isn't caught. Keep money-moving tools on approval.
@@ -452,7 +460,7 @@ This is a practical boundary gateway, not a new research method. The neighbours:
   guardrail processors can inspect and rewrite them.
 - **Invariant Guardrails** (now Snyk), the closest neighbour. Its [data-flow
   rules](https://explorer.invariantlabs.ai/docs/guardrails/dataflow-rules/) express "this tool's output must not
-  flow into that later call". They're more general than ours, and are usually paired with a model-based detector.
+  flow into that later call". They're more general than mine, and are usually paired with a model-based detector.
   This project is narrower and deterministic: indicator and copy matching, tiers measured against each other, and
   evidence linked to the source text.
 - **Similar open-source projects:** [MCP_Gateway / MCP Shield](https://github.com/Alex2006boecboec/MCP_Gateway)

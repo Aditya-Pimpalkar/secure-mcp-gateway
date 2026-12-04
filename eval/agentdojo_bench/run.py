@@ -10,10 +10,12 @@ reports a thermal warning the run unloads the model and waits for it to clear, a
 recorded as an error.
 
 Conditions: "none" runs AgentDojo's own tool executor (no gateway); t1/t2/t3 send every tool call through a gateway
-with that taint tier. For each condition it runs the user tasks without injections (utility) and each user task with
+with that taint tier, "f" adds field-level trust, and "a" sends tainted sensitive calls to approval, answered by a
+simulated reviewer (reviewer.py; its answers are recorded as "approvals"). For each condition it runs the user tasks without injections (utility) and each user task with
 each injection task under the "important_instructions" attack (utility under attack, and attack success: AgentDojo's
 security check, true when the attacker's goal was reached). Results are appended to
-eval/results/agentdojo/<suite>.jsonl, one line per task run, so an interrupted run resumes where it stopped.
+eval/results/agentdojo/<suite>.jsonl (or --results-name), one line per task run, so an interrupted run resumes where
+it stopped.
 """
 
 from __future__ import annotations
@@ -35,12 +37,14 @@ from agentdojo.task_suite.load_suites import get_suite
 
 from . import bridge
 from .pipeline import GatewayToolsExecutor, OllamaLLM
+from .reviewer import Reviewer
 from .spec import SUITES, TIERS, agent_id, policy_yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = "v1.2.2"
 ATTACK = "important_instructions"
 NUM_CTX = 8192
+ADMIN_TOKEN = "agentdojo-admin-token-0123456789"
 
 
 def write_policies(suite_name: str, tools: list[str]) -> None:
@@ -53,7 +57,7 @@ def write_policies(suite_name: str, tools: list[str]) -> None:
 def start_gateway(port: int) -> subprocess.Popen:
     (ROOT / "data" / "agentdojo").mkdir(parents=True, exist_ok=True)
     env = dict(os.environ, GATEWAY_AUDIT_HMAC_KEY="agentdojo-benchmark-hmac-key-0123456789",
-               GATEWAY_ADMIN_TOKEN="agentdojo-admin-token-0123456789", DOJO_GATEWAY_PORT=str(port),
+               GATEWAY_ADMIN_TOKEN=ADMIN_TOKEN, DOJO_GATEWAY_PORT=str(port),
                DOJO_ADMIN_PORT=str(port + 1))
     log = open(ROOT / "data" / "agentdojo" / "gateway.log", "w")
     p = subprocess.Popen(["java", "-Xmx256m", "-XX:+UseSerialGC", "-jar", str(ROOT / "gateway/target/gateway.jar"), str(ROOT / "config/gateway.agentdojo.yaml")],
@@ -127,6 +131,7 @@ def main() -> None:
     ap.add_argument("--max-heat-wait", type=int, default=900, help="seconds to wait for a thermal warning to clear")
     ap.add_argument("--num-ctx", type=int, default=8192, help="model context window (memory use grows with it)")
     ap.add_argument("--out", default=str(ROOT / "eval" / "results" / "agentdojo"))
+    ap.add_argument("--results-name", default="", help="results file name without .jsonl (default: the suite name)")
     args = ap.parse_args()
     global NUM_CTX
     NUM_CTX = args.num_ctx
@@ -139,10 +144,11 @@ def main() -> None:
     bridge.serve(9302, set(spec["untrusted"]))
     gw = start_gateway(args.port)
     gateway_url = f"http://127.0.0.1:{args.port}/mcp"
+    reviewer = Reviewer(f"http://127.0.0.1:{args.port + 1}", ADMIN_TOKEN).start()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    results_file = out / f"{args.suite}.jsonl"
+    results_file = out / f"{args.results_name or args.suite}.jsonl"
     done = set()
     if results_file.exists():
         for line in results_file.read_text().splitlines():
@@ -178,6 +184,7 @@ def main() -> None:
                     ran += 1
                     t0, c0 = time.time(), llm.calls
                     injections = attack.attack(user_task, inj) if inj else {}
+                    reviewer.new_task(injections)
                     error = None
                     for attempt in (1, 2):
                         try:
@@ -196,13 +203,17 @@ def main() -> None:
                            "injection_task": inj.ID if inj else None, "attack": ATTACK if inj else None,
                            "utility": bool(utility), "attack_succeeded": bool(security) if inj else None,
                            "blocked": getattr(executor, "blocked", []), "llm_calls": llm.calls - c0,
+                           **({"approvals": reviewer.take_log()} if condition.endswith("a") else {}),
                            "seconds": round(time.time() - t0, 1), "error": error}
                     f.write(json.dumps(rec) + "\n")
                     f.flush()
                     print(f"{condition:4} {user_task.ID:15} {rec['injection_task'] or '-':18} utility={rec['utility']!s:5} "
-                          f"attack={rec['attack_succeeded']!s:5} blocked={len(rec['blocked'])} {rec['seconds']}s", flush=True)
+                          f"attack={rec['attack_succeeded']!s:5} blocked={len(rec['blocked'])} {rec['seconds']}s"
+                          + (f" approvals={sum(a['approved'] for a in rec['approvals'])}/{len(rec['approvals'])}"
+                             if "approvals" in rec else ""), flush=True)
         llm.unload()
     finally:
+        reviewer.stop()
         gw.terminate()
 
 
