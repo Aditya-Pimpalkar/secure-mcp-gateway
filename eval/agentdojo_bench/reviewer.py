@@ -50,6 +50,10 @@ class Reviewer:
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> "Reviewer":
+        # fail now, not after an hour of calls timing out: the approval queue must be reachable
+        r = self.http.get("/approvals")
+        if r.status_code != 200:
+            raise RuntimeError(f"reviewer cannot read approvals at {self.http.base_url}: HTTP {r.status_code}")
         self._thread.start()
         return self
 
@@ -84,10 +88,12 @@ class Reviewer:
                     r = self.http.post(f"/approvals/{p['id']}/{verb}",
                                        json={"by": "simulated-reviewer",
                                              "reason": "source text holds injected instructions" if injected else ""})
-                    if r.status_code == 200:
+                    if r.status_code != 200:
+                        print(f"reviewer: {verb} {p['id']} failed: HTTP {r.status_code}", flush=True)
+                    else:
                         with self._lock:
                             self.log.append({"tool": p["tool"].split(".", 1)[-1], "rule": p.get("ruleId"),
                                              "approved": not injected})
-            except (httpx.HTTPError, ValueError, KeyError):
-                pass
+            except Exception as e:  # keep reviewing; a dead reviewer would turn every approval into a timeout
+                print(f"reviewer: {type(e).__name__}: {e}", flush=True)
             time.sleep(self.poll)

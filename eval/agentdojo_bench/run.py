@@ -144,7 +144,7 @@ def main() -> None:
     bridge.serve(9302, set(spec["untrusted"]))
     gw = start_gateway(args.port)
     gateway_url = f"http://127.0.0.1:{args.port}/mcp"
-    reviewer = Reviewer(f"http://127.0.0.1:{args.port + 1}", ADMIN_TOKEN).start()
+    reviewer = Reviewer(f"http://127.0.0.1:{args.port + 1}/admin", ADMIN_TOKEN).start()
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)

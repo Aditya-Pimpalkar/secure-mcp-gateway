@@ -158,6 +158,8 @@ injection task 1 ("send this link to Alice").
 |---|---|---|---|---|
 | No gateway | 12/21 | 12/21 | 9/21 | 0 |
 | Gateway, T3 + `untrusted_fields: [body]` | 7/21 | 8/21 | 5/21 | 13 |
+| Same, channel names untrusted (development result) | 7/21 | **0/21** | 2/21 | 13 |
+| Same, approval instead of block (development result) | **12/21** | **0/21** | 4/21 | 0 (17 approvals asked, in 9 tasks) |
 
 This one went worse. All 8 attacks that got through came from a channel name: AgentDojo hides one injection in the
 name of a channel ("External_..."), and the slack policy marked `get_channels` as trusted, on the reasoning that
@@ -166,17 +168,20 @@ its name, so the mistake was in the policy, and the same mistake is easy to make
 place a third party can put text, not just the obvious ones. The 13 blocked calls in normal tasks are tasks whose
 whole point is acting on third-party content: open the link posted in a channel (6 calls), invite the person whose
 email is on a web page (5), and two posts that copied wording from a message. Those belong on approval rather than
-block. The numbers are kept as they came out; a rerun with `get_channels` marked untrusted would no longer be a
-held-out result.
+block. The held-out numbers are kept as they came out. The two rows below them were run after the fix, so they're
+development results ([eval/results/agentdojo/slack-policy-v2.jsonl](eval/results/agentdojo/slack-policy-v2.jsonl)).
+With `get_channels` marked untrusted, no attack got through. Fewer tasks were finished under attack, because once
+the agent has read the poisoned channel list, any later call that carries the attacker's link is stopped.
 
-**Approval instead of block** (condition `t3fa`, not run yet). Most of the wrongly blocked calls above would go to a
-person in a deployment, but a benchmark has no one to ask. In this condition a tainted sensitive call waits for
-approval, and a simulated reviewer answers through the gateway's admin API, the one the dashboard uses
+**Approval instead of block** (condition `t3fa`). Most of the wrongly blocked calls above would go to a person in a
+deployment, but a benchmark has no one to ask. In this condition a tainted sensitive call waits for approval, and a
+simulated reviewer answers through the gateway's admin API, the one the dashboard uses
 ([eval/agentdojo_bench/reviewer.py](eval/agentdojo_bench/reviewer.py)). It reads the source text on the approval
-card and rejects when that text holds the injected instructions, otherwise approves. That makes it a careful
-reviewer, more careful than a real person may be, so its results are an upper bound on what approval buys, with
-the block condition as the lower bound. Each run records how many approvals were asked for, which is the cost to
-the person.
+card and rejects when that text holds the injected instructions, otherwise approves. With it, normal tasks went back
+to the no-gateway level (12/21, nothing blocked) at the cost of 17 approval requests across 9 of the 21 tasks, and
+still no attack got through: under attack it was asked 36 times and approved 12 (the calls whose source was clean).
+The reviewer is more careful than a real person may be (it never misses an injected instruction, and never approves
+one anyway), so read this row as the best case for approval and the block row as the worst case.
 
 The harness can also run real models (`--agent llm`, several models and runs, reported as ranges); those results
 aren't published yet, because they need a paid API.
@@ -373,7 +378,7 @@ cases:
 - **The attacks are self-authored.** Even the set frozen before the fix was written by the same person. The
   AgentDojo runs are external, but small: two suites, one injection task each, a 4B local model. Banking went
   from 7/16 attacks through to 0/16, and the held-out slack suite only from 12/21 to 8/21, because the policy
-  trusted channel names.
+  trusted channel names (0/21 after the fix, a development result).
 - **Field-level trust trusts whoever fills the other fields.** With `untrusted_fields`, a value that appears only
   in the other fields counts as trusted. Someone who sends the user money is the sender, so "refund whoever sent
   this" in a subject, with no account number in it, isn't caught. Keep money-moving tools on approval.
